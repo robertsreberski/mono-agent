@@ -300,8 +300,8 @@ export async function runCli(argv: readonly string[], startedAt = performance.no
     }
     case "bridge": {
       if (args.positionals[0] === "mcp") {
-        const { runMemoryMcpBridge } = await import("./commands/harness-bridge-command.js");
-        return await runMemoryMcpBridge(resolve(invocationCwd, args.configPath ?? "mono-agent.config.json"));
+        const { runHarnessMcpBridge } = await import("./commands/harness-bridge-command.js");
+        return await runHarnessMcpBridge(resolve(invocationCwd, args.configPath ?? "mono-agent.config.json"));
       }
       if (args.positionals[0] === "context") {
         try {

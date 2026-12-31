@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let Antigravity search, list and read the running agent’s ordinary web chats,
+  including archives, through `mono-agent bridge mcp` with the web console
+  running. Chat contents go to the model provider Antigravity uses.
 - Add `mono-agent harness sync --target antigravity` to load an agent folder’s
   identity and skills in Antigravity, with read-only `MemoryRecall` and BuJo
   session-start context from the running agent. Leave permissions unchanged.

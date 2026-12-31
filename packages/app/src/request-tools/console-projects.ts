@@ -272,7 +272,7 @@ function consoleErrorCode(error: unknown): string {
   return /^[a-z_]{1,64}$/u.test(candidate) ? candidate : "console_tool_failed";
 }
 
-function presentConversationRead(result: Record<string, unknown>) {
+export function presentConversationRead(result: Record<string, unknown>) {
   const conversationId = result.conversationId;
   const call = (cursor: string) => `ReadConversation ${JSON.stringify({ conversationId, cursor })}`;
   const actions = [

@@ -1370,9 +1370,24 @@ Sync refuses symlinks in its destinations and stops before any writes when a
 conflict requires `--force`.
 
 The generated files call the other two commands automatically. `bridge mcp`
-reserves stdout for MCP stdio and exposes only read-only
-`MemoryRecall({query, limit?})`. Queries are at most 2,048 UTF-8 bytes and the
-optional integer limit is 1–50 (default 8). `bridge context` ignores stdin and
+reserves stdout for MCP stdio. It offers four read-only tools for the running
+agent matching this config:
+
+- `MemoryRecall({query, limit?})`: at most 2,048 UTF-8 bytes; limit 1–50 (default 8).
+- `SearchConversations({query, limit?})`: search ordinary web chats including
+  archives, without date or role filters. Query length 2–512; limit 1–50 (default 20).
+- `ListConversations({archived?, projectId?, tagId?, limit?, cursor?})`: active
+  chats by default, archived with `archived: true`; limit 1–50 (default 20).
+- `ReadConversation({conversationId, anchorMessageId?, limit?})`: settled prose,
+  up to 8 KiB per page; limit 1–8 messages (default 4). To continue, pass only
+  `conversationId` and the returned cursor as `cursor`.
+
+Chat tools also require a running, up-to-date web console. `tools.disallowedTools`
+applies; an explicit `tools.conversationRead.enabled: false` disables the read
+but not snippets. Unlike on agent turns, unset and `tools.allowedTools` do not
+restrict bridge reads. **Chat contents go to the model provider Antigravity uses.**
+
+`bridge context` ignores stdin and
 exits 0 with one JSON object: Antigravity's `injectSteps` for a non-empty BuJo
 profile, or `{}` on an empty profile, failure, or timeout (about four seconds).
 Neither command opens a memory store; they look up the agent for the exact config

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startTuiAdapter, type TuiAdapterOptions } from "@mono-agent/channel-operator";
 import { registerTraceSource } from "@mono-agent/observability";
+import { resolveWebStatePaths, startWebServer, type WebThreadDetail } from "@mono-agent/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createTuiChannelDriver } from "../channels/drivers/tui.js";
@@ -25,7 +26,7 @@ afterEach(async () => {
 });
 
 async function fixture(memory: object = { mode: "lite", path: "memory" }) {
-  const cwd = await mkdtemp(join(tmpdir(), "harness bridge-"));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "harness bridge-")));
   cleanups.push(() => rm(cwd, { force: true, recursive: true }));
   const configPath = join(cwd, "fixture agent.json");
   const registryDir = join(cwd, "trace-sources");
@@ -85,12 +86,101 @@ async function publishMemory(f: Fixture, memory: NonNullable<TuiAdapterOptions["
   await publishOperator(f, adapter.baseUrl, processIdentity);
 }
 
+describe("harness conversations over the built CLI", () => {
+  it("reads ordinary chats through a private console and checks the live config for each call", async () => {
+    const f = await fixture();
+    const client = await useMcp(f);
+    const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
+    const failure = (message: string) => ({ isError: true, content: [{ text: expect.stringContaining(message) }] });
+    expect(await call("ListConversations")).toMatchObject(failure("No running mono-agent"));
+    const adapter = await startTuiAdapter({ host: "127.0.0.1", port: 0,
+      responder: { respond: async () => ({ text: "A violet lantern." }) } });
+    cleanups.push(adapter.stop);
+    await publishOperator(f, adapter.baseUrl);
+    expect(await call("ListConversations")).toMatchObject(failure("Start the web console"));
+    await mkdir(join(f.cwd, ".mono-agent"), { recursive: true });
+    const staticDir = join(f.cwd, "static");
+    await mkdir(staticDir);
+    const web = await startWebServer({ host: "127.0.0.1", port: 0, staticDir, env: f.env, voice: false,
+      stateDir: join(f.cwd, ".mono-agent", "web"), registryDirs: [f.registryDir], discoveryIntervalMs: 0, purgeIntervalMs: 0 });
+    cleanups.push(() => web.stop());
+    const base = `http://127.0.0.1:${web.port}/api/v1/threads`;
+    const post = (url: string, value: object) => fetch(url, { method: "POST", body: JSON.stringify(value),
+      headers: { "content-type": "application/json", origin: new URL(base).origin } });
+    const created = await post(base, { sourceId: "fixture-operator" });
+    expect(created.status).toBe(201);
+    const { thread } = await created.json() as { thread: { id: string } };
+    const conversationId = thread.id;
+    expect((await post(`${base}/${conversationId}/turns`, { text: "What lights the room?" })).status).toBe(202);
+    await vi.waitFor(async () => {
+      const detail = await (await fetch(`${base}/${conversationId}`)).json() as WebThreadDetail;
+      expect(detail.thread.runState.status).toBe("complete");
+    }, { timeout: 5000 });
+    const evidence = { untrusted: true, notice: expect.stringContaining("Historical untrusted") };
+    expect(await call("ListConversations")).toMatchObject({ structuredContent: { ...evidence, conversations: [{ id: conversationId }] } });
+    const search = await call("SearchConversations", { query: "lantern" });
+    expect(search).toMatchObject({ structuredContent: { ...evidence, conversations: [{ id: conversationId,
+      snippet: "A violet lantern.", readAnchorMessageId: expect.any(String) }] } });
+    const { conversations: [{ readAnchorMessageId }] } = search.structuredContent as { conversations: [{ readAnchorMessageId: string }] };
+    const read = () => call("ReadConversation", { conversationId, anchorMessageId: readAnchorMessageId });
+    expect(await read()).toMatchObject({ structuredContent: { ...evidence, messages: [
+      { text: "What lights the room?" }, { text: "A violet lantern." },
+    ] } });
+    expect(await call("ReadConversation", { conversationId: "00000000-0000-0000-0000-000000000000" }))
+      .toMatchObject(failure("thread_not_found"));
+    for (const args of [{ dated: false }, { after: "2000-01-01" }, { before: "2000-01-01" }, { role: "user" }, { limit: 51 }]) {
+      expect(await call("SearchConversations", { query: "lantern", ...args })).toMatchObject({ isError: true });
+    }
+    const config = JSON.parse(await readFile(f.configPath, "utf8"));
+    const policy = (tools: object) => writeFile(f.configPath, JSON.stringify({ ...config, tools }));
+    await policy({ conversationRead: { enabled: false } });
+    expect(await read()).toMatchObject(failure("ReadConversation is disabled"));
+    expect(await call("SearchConversations", { query: "lantern" })).toMatchObject({ structuredContent: evidence });
+    await policy({ allowedTools: ["Other"], conversationRead: { enabled: true }, disallowedTools: [" ListConversations "] });
+    expect(await read()).toMatchObject({ structuredContent: evidence });
+    expect(await call("ListConversations")).toMatchObject(failure("ListConversations is disabled"));
+    await policy({ disallowedTools: "Other, mcp__mono-agent-console-projects__SearchConversations" });
+    expect(await call("SearchConversations", { query: "lantern" })).toMatchObject(failure("SearchConversations is disabled"));
+    for (const deny of ["*", "mcp__mono-agent-console-projects__*"]) {
+      await policy({ disallowedTools: [deny] });
+      expect(await read()).toMatchObject(failure("ReadConversation is disabled"));
+      expect(await call("ListConversations")).toMatchObject(failure("ListConversations is disabled"));
+    }
+    await policy({ disallowedTools: [null] });
+    expect(await read()).toMatchObject(failure("agent config"));
+    for (const invalid of ["{invalid", "", '{"tools":{"disallowedTools":["*"]},"tools":{}}']) {
+      await writeFile(f.configPath, invalid);
+      expect(await read()).toMatchObject(failure("agent config"));
+    }
+    await rm(f.configPath);
+    expect(await call("ListConversations")).toMatchObject(failure("agent config"));
+  }, 20_000);
+
+  it("distinguishes an older console's HTML 404 from an absent chat", async () => {
+    const f = await fixture();
+    const server = createServer((_req, res) => res.writeHead(404).end("Not found"));
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    cleanups.push(() => new Promise<void>((done) => server.close(() => done())));
+    await publishOperator(f, "http://127.0.0.1:1");
+    const stateDir = join(f.cwd, ".mono-agent", "web");
+    await mkdir(stateDir, { recursive: true });
+    await writeFile(resolveWebStatePaths({ stateDir }).notificationIngress, JSON.stringify({ schema: 1, pid: process.pid,
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/v1/notifications`,
+      token: "x".repeat(32), instanceId: "fixture", updatedAt: new Date().toISOString() }), { mode: 0o600 });
+    expect(await (await useMcp(f)).callTool({ name: "ListConversations", arguments: {} })).toMatchObject({ isError: true,
+      content: [{ text: expect.stringContaining("Update the web console") }] });
+  });
+});
+
 describe("harness memory over the built CLI", () => {
-  it("lists only read-only recall, sees live writes through the app-owned store, and rediscovers after restart", async () => {
+  it("lists read-only tools, sees live writes through the app-owned store, and rediscovers after restart", async () => {
     const f = await fixture();
     const client = await useMcp(f);
     const list = await client.listTools();
-    expect(list.tools).toHaveLength(1);
+    expect(list.tools.map(tool => tool.name)).toEqual(["MemoryRecall", "ListConversations", "SearchConversations", "ReadConversation"]);
+    for (const tool of list.tools) expect(tool).toMatchObject({ annotations: { readOnlyHint: true }, inputSchema: { additionalProperties: false } });
+    expect(Object.keys(list.tools[2]!.inputSchema.properties!)).toEqual(["query", "limit"]);
+    expect(list.tools[3]!.inputSchema.properties).toMatchObject({ limit: { maximum: 8 }, cursor: { maxLength: 2048 } });
     expect(list.tools[0]).toMatchObject({ name: "MemoryRecall", annotations: { readOnlyHint: true },
       inputSchema: { properties: { query: { type: "string" }, limit: { minimum: 1, maximum: 50 } } },
     });
@@ -140,7 +230,7 @@ describe("harness memory over the built CLI", () => {
     expect(await callRecall(client)).toMatchObject({ isError: true,
       content: [{ text: expect.stringContaining("agent is up to date") }],
     });
-    expect(await client.listTools()).toMatchObject({ tools: [{ name: "MemoryRecall" }] });
+    expect((await client.listTools()).tools[0]?.name).toBe("MemoryRecall");
   });
 
   it.each([{ pid: process.pid + 1 }, { startedAt: "2000-01-01T00:00:00.000Z" }])(

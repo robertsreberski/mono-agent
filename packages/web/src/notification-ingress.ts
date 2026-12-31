@@ -335,6 +335,18 @@ export async function startWebNotificationIngress(
     });
   }
 
+  // A single owner read, never a turn capability (including existing web or channel grants).
+  app.post("/internal/v1/harness-conversations", ownerOnly, express.json({ limit: 24 * 1024, strict: true, inflate: false }), (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const body = requireFields(req.body, ["sourceId", "pid", "tool", "args"]);
+    const args = asRecord(body.args);
+    if (typeof body.pid !== "number" || !Number.isSafeInteger(body.pid) || body.pid <= 0
+      || typeof body.tool !== "string" || args === undefined) {
+      throw new WebConsoleError("invalid_console_tool", "Invalid conversation request.", 400);
+    }
+    res.json({ result: service.harnessConversations(sourceField(body.sourceId), body.pid, body.tool, args) });
+  });
+
   // One-way mirror of what an owning agent process observed on a channel.
   app.post("/internal/v1/external-conversations", ownerOnly, express.json({ limit: 256 * 1024, strict: true }), (req, res, next) => {
     try {
