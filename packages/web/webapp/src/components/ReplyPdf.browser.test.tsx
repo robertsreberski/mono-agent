@@ -10,7 +10,8 @@ import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
 import { figureSize, resetFigureSizes } from "../figure-sizes";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
-import { brokenPagePdf, damagedPdf, landscapePdf, lockedPdf, receiptPdf, reportPdf, rotatedPdf, scanPdf } from "../test/pdf-fixtures";
+import { openPdf, type PdfPage } from "../pdf-reader";
+import { brokenPagePdf, damagedPdf, landscapePdf, line, lockedPdf, pdfFile, receiptPdf, reportPdf, rotatedPdf, scanPdf } from "../test/pdf-fixtures";
 import scanUrl from "../test/pdf/scan.j2k?url";
 import type { MessagePart, WebAttachment, WebMessage } from "../types";
 import { clearReplyImageBlobs } from "./reply-image-cache";
@@ -458,6 +459,11 @@ describe("a very long page", () => {
     const canvas = pageElements(dialog)[0]!.querySelector("canvas")!;
     expect(canvas.width).toBeGreaterThan(0);
     expect(canvas.height).toBeLessThanOrEqual(16384);
+    // The shop's name at the top is really there, not only a canvas of that size.
+    await waitFor(() => {
+      const top = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, Math.min(canvas.height, canvas.width)).data;
+      expect(top.some((value, index) => index % 4 === 0 && value < 128 && top[index + 3] === 255)).toBe(true);
+    }, { timeout: 20_000 });
   });
 });
 
@@ -605,6 +611,113 @@ describe("the reader", () => {
       expect(pages[1]!.offsetTop - scroller.scrollTop).toBeCloseTo((before - 12) * 1.25 + 12, -1);
     });
     expect(within(dialog).getByText("2 / 12")).toBeVisible();
+  });
+
+  it("keeps its place when a page's own shape arrives late", async () => {
+    await page.viewport(1280, 860);
+    const bytes = pdfFile([
+      { width: 842, height: 595, content: line(48, 500, 18, "Wide cover") },
+      ...[2, 3, 4].map((number) => ({ width: 595, height: 842, content: line(48, 780, 18, `Tall page ${number}`) })),
+    ]);
+    const probe = await openPdf(new Blob([bytes as BlobPart]));
+    const proto = Object.getPrototypeOf(probe) as { getPage(number: number): Promise<PdfPage> };
+    const getPage = proto.getPage;
+    await probe.loadingTask.destroy();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const held = vi.spyOn(proto, "getPage").mockImplementation(async function (this: unknown, number: number) {
+      if (number > 1) await gate;
+      return await getPage.call(this, number);
+    });
+    try {
+      const part = pdfPart(idFor(0), bytes, "mixed.pdf");
+      show(question(), reply(`![Mixed](reply-part:${part.id})`, [part]));
+      const dialog = await openReader("Open Mixed");
+      const [cover, second] = pageElements(dialog);
+      const scroller = body(dialog);
+      // Until its own shape is known, page 2 holds page 1's.
+      const estimate = second!.offsetHeight;
+      expect(estimate).toBe(cover!.offsetHeight);
+      scroller.scrollTop = second!.offsetTop + estimate / 2;
+      await waitFor(() => expect(within(dialog).getByText("2 / 4")).toBeVisible());
+      release();
+      await waitFor(() => expect(second!.offsetHeight).toBeGreaterThan(estimate * 1.8), { timeout: 20_000 });
+      const into = () => (scroller.scrollTop - second!.offsetTop) / second!.offsetHeight;
+      expect(into()).toBeCloseTo(0.5, 1);
+      const width = cover!.offsetWidth;
+      await userEvent.click(within(dialog).getByRole("button", { name: "Zoom in" }));
+      await waitFor(() => expect(cover!.offsetWidth).toBeGreaterThan(width * 1.2));
+      expect(into()).toBeCloseTo(0.5, 1);
+    } finally {
+      release();
+      held.mockRestore();
+    }
+  });
+
+  it("does not pull the reader back when shapes arrive just after a scroll", async () => {
+    await page.viewport(1280, 860);
+    const bytes = reportPdf(6);
+    const probe = await openPdf(new Blob([bytes as BlobPart]));
+    const proto = Object.getPrototypeOf(probe) as { getPage(number: number): Promise<PdfPage> };
+    const getPage = proto.getPage;
+    await probe.loadingTask.destroy();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let scroller: HTMLElement | undefined;
+    let asked = 0;
+    const held = vi.spyOn(proto, "getPage").mockImplementation(async function (this: unknown, number: number) {
+      if (number > 1) await gate;
+      const found = await getPage.call(this, number);
+      // The last shape: its arrival and this scroll fall in the same frame.
+      if (number === 6 && asked++ === 0 && scroller !== undefined) scroller.scrollTop = scroller.scrollHeight;
+      return found;
+    });
+    try {
+      const part = pdfPart(idFor(0), bytes);
+      show(question(), reply(`![Quarterly report](reply-part:${part.id})`, [part]));
+      const dialog = await openReader("Open Quarterly report");
+      scroller = body(dialog);
+      scroller.scrollTop = 300;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      release();
+      await waitFor(() => expect(within(dialog).getByText("6 / 6")).toBeVisible(), { timeout: 20_000 });
+      expect(scroller.scrollTop + scroller.clientHeight).toBeGreaterThanOrEqual(scroller.scrollHeight - 2);
+    } finally {
+      release();
+      held.mockRestore();
+    }
+  });
+
+  it("notes a page that fails to draw, and keeps one whose text alone fails", async () => {
+    await page.viewport(1280, 860);
+    const bytes = reportPdf(3);
+    const probe = await openPdf(new Blob([bytes as BlobPart]));
+    const proto = Object.getPrototypeOf(await probe.getPage(1)) as PdfPage;
+    await probe.loadingTask.destroy();
+    const { render: draw, streamTextContent } = proto;
+    const drawing = vi.spyOn(proto, "render").mockImplementation(function (this: PdfPage, options) {
+      if (this.pageNumber !== 2) return draw.call(this, options);
+      return { promise: Promise.reject(new Error("Synthetic drawing failure")), cancel: () => undefined } as unknown as ReturnType<PdfPage["render"]>;
+    });
+    const reading = vi.spyOn(proto, "streamTextContent").mockImplementation(function (this: PdfPage, options) {
+      if (this.pageNumber === 3) throw new Error("Synthetic text failure");
+      return streamTextContent.call(this, options);
+    });
+    try {
+      const part = pdfPart(idFor(0), bytes);
+      show(question(), reply(`![Quarterly report](reply-part:${part.id})`, [part]));
+      const dialog = await openReader("Open Quarterly report");
+      const pages = pageElements(dialog);
+      await waitFor(() => expect(within(pages[1]!).getByRole("note")).toHaveTextContent("Couldn’t draw this page."), { timeout: 20_000 });
+      pages[2]!.scrollIntoView();
+      await waitFor(() => expect(reading.mock.contexts.some((context) => (context as PdfPage).pageNumber === 3)).toBe(true), { timeout: 20_000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(drawn(pages[2]!)).toBe(true);
+      expect(within(pages[2]!).queryByRole("note")).toBeNull();
+    } finally {
+      drawing.mockRestore();
+      reading.mockRestore();
+    }
   });
 
   it("draws only pages near the view and releases the ones far away", async () => {

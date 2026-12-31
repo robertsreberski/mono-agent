@@ -455,7 +455,7 @@ function ReaderPages({ body, pdf, sizes, zoom, onPosition }: {
   const [near, setNear] = useState<ReadonlySet<number>>(() => new Set());
   const pagesRef = useRef<HTMLDivElement>(null);
   /** The page at the top of the view and how far into it, kept as the reader scrolls. */
-  const anchorRef = useRef({ page: 1, fraction: 0 });
+  const anchorRef = useRef({ page: 1, fraction: 0, scrollTop: 0 });
   const onPositionRef = useRef(onPosition);
   onPositionRef.current = onPosition;
 
@@ -521,6 +521,7 @@ function ReaderPages({ body, pdf, sizes, zoom, onPosition }: {
       anchorRef.current = {
         page: Number(top.dataset.page),
         fraction: Math.max(0, (element.scrollTop - top.offsetTop) / Math.max(1, top.offsetHeight)),
+        scrollTop: element.scrollTop,
       };
       const end = element.scrollTop + element.clientHeight >= element.scrollHeight - 2;
       onPositionRef.current(end ? pages.length : Number(found.dataset.page));
@@ -533,19 +534,23 @@ function ReaderPages({ body, pdf, sizes, zoom, onPosition }: {
     };
   }, [body]);
 
-  // After a zoom or a new width, the same place in the same page is at the top again.
-  const laidOut = useRef(0);
+  // After a zoom, a new width or a page's own shape arriving, the same place in
+  // the same page is at the top again. The very top stays the very top.
+  const laidOutWidth = useRef(0);
   useLayoutEffect(() => {
     const element = body.current;
     if (element === null || width === 0) return;
-    laidOut.current += 1;
-    if (laidOut.current === 1) return;
-    const { page: number, fraction } = anchorRef.current;
+    const before = laidOutWidth.current;
+    laidOutWidth.current = width;
+    if (before === 0) return;
+    const { page: number, fraction, scrollTop } = anchorRef.current;
+    // Scrolled since the place was noted: a shape arriving must not pull the reader back.
+    if (before === width && element.scrollTop !== scrollTop) return;
     const page = pageElements()[number - 1];
     if (page === undefined) return;
-    element.scrollTop = page.offsetTop + fraction * page.offsetHeight;
-    element.scrollLeft = Math.max(0, (element.scrollWidth - element.clientWidth) / 2);
-  }, [body, width]);
+    if (element.scrollTop > 0) element.scrollTop = page.offsetTop + fraction * page.offsetHeight;
+    if (before !== width) element.scrollLeft = Math.max(0, (element.scrollWidth - element.clientWidth) / 2);
+  }, [body, sizes, width]);
 
   if (width === 0) return null;
   return (
