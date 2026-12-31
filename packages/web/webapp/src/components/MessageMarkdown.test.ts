@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { leavesConsole } from "./MessageMarkdown";
+import { leavesConsole, markdownUrl, namesLocalFile } from "./MessageMarkdown";
 
 const base = "https://console.test/app/?thread=one";
 const leaves = (href: string | undefined) => leavesConsole(href, base, "https://console.test");
@@ -30,5 +30,29 @@ describe("links that leave the console", () => {
     expect(leavesConsole("//example.test/map")).toBe(true);
     expect(leavesConsole(`//${window.location.host}/next`)).toBe(false);
     expect(leavesConsole("/next")).toBe(false);
+  });
+});
+
+describe("links to files on the agent's computer", () => {
+  it.each(["tmp/report.pdf", "./notes.md", "../notes.md", "/srv/example/report.pdf", "src/app.ts:12", "file:///srv/example/a.pdf"])("recognises %j", (href) => {
+    expect(namesLocalFile(href)).toBe(true);
+  });
+
+  it.each(["#note-1", "?thread=two", "/", "/?thread=two", "/api/v1/uploads/one/content", "https://example.test/a.pdf", "//example.test/a.pdf", "mailto:morgan@example.test", "obsidian://open?vault=Example"])("leaves %j alone", (href) => {
+    expect(namesLocalFile(href)).toBe(false);
+  });
+});
+
+describe("the URLs Markdown keeps", () => {
+  it.each(["tmp/report.pdf", "src/a:b.ts", "#top", "?a=b:c", "https://example.test", "mailto:morgan@example.test", "tel:+15550100", "obsidian://open?vault=Example", "bear://x-callback-url/open-note?id=1", "file:///srv/example/a.pdf"])("keeps %j", (url) => {
+    expect(markdownUrl(url, "href")).toBe(url);
+  });
+
+  it.each(["javascript:alert(1)", "JavaScript:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)", "data:text/html,x", "vbscript:x", "blob:https://example.test/1", "unknown-app://open"])("drops %j", (url) => {
+    expect(markdownUrl(url, "href")).toBe("");
+  });
+
+  it("does not load a picture from a file address", () => {
+    expect(markdownUrl("file:///srv/example/a.png", "src")).toBe("");
   });
 });

@@ -22,15 +22,16 @@ Raw measurements: ![Samples](tmp/samples.csv)
 ```
 
 In the web console, images and SVG appear in place, HTML opens as a live visual,
-and other files become download cards. Telegram and Slack show the titles and
+PDFs open in a reader, and other files become download cards. Telegram and Slack show the titles and
 upload the files as attachments.
 An empty title uses the file name. These rules also apply when a background
 job wakes the conversation. Native scheduled and webhook notifications carry
 text only, so files and visuals are not delivered with them. Other destinations,
 including the terminal and machine APIs, keep the original text.
 
-Use a normal link or put a reference inside code to discuss a path without
-publishing it. The host skips images inside links, reference-style images,
+A normal link to a local file sends nothing, so use the image form for PDFs,
+spreadsheets and every other file too. Use a normal link or put a reference
+inside code to discuss a path without publishing it. The host skips images inside links, reference-style images,
 URLs with a scheme, and destinations beginning with `//`, `#` or `/api/`.
 A literal path takes precedence. If it's missing, the host tries decoding
 percent escapes once (`tmp/my%20chart.png` → `tmp/my chart.png`) and applies

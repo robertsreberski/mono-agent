@@ -246,6 +246,17 @@ it("shows the end of an answer that settles a line break shorter than what was s
   await waitFor(() => expect(view.container.querySelector(".markdown")?.textContent).toBe(text));
 });
 
+it("never makes a dead link of a file that was not sent, and opens links to apps", async () => {
+  const text = "[Report](tmp/report.pdf), [Notes](file:///srv/example/notes.md), [Vault](obsidian://open?vault=Example), [Odd](unknown-app://open), [Site](https://example.test/) and a note.[^1]\n\n[^1]: The note.";
+  const view = render(<Harness messages={[reply("links", text)]} />);
+  await waitFor(() => expect(view.container.textContent).toContain("The note."));
+  const links = [...view.container.querySelectorAll<HTMLAnchorElement>(".markdown a")].map((link) => link.getAttribute("href"));
+  expect(links.filter((href) => !href?.startsWith("#"))).toEqual(["obsidian://open?vault=Example", "https://example.test/"]);
+  expect(links.some((href) => href?.startsWith("#"))).toBe(true);
+  expect([...view.container.querySelectorAll(".unsent-file")].map((node) => node.textContent)).toEqual(["Report (file not sent)", "Notes (file not sent)"]);
+  expect(view.container.querySelector(".markdown")!.textContent).toContain("Odd");
+});
+
 describe("Mermaid diagrams in replies", () => {
   // First: nothing has loaded the renderer in this tab yet.
   it("waits for a tap in Lean mode until the renderer is cached", async () => {

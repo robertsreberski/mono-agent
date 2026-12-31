@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Stop links in web console answers from reloading the console. A link to a
+  file on the agent's computer reads "(file not sent)", and links to Obsidian,
+  Bear and phone numbers open.
+- Tell agents to hand over every file, PDFs and spreadsheets included, with
+  `![Title](path)`. An ordinary link to a local file sends nothing.
 - Show a finished web console answer in full at once. The typing animation
   could stop early and leave the end of an answer missing until a reload.
 - Show an `.html` file an answer places in the web console as a live,
