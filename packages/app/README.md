@@ -627,10 +627,11 @@ flag or non-TTY invocation remains scaffold-only and never starts a process.
 ### Managed skills and documentation companion
 
 Every scaffold selects the versioned `mono-agent-memory` skill from `./skills`
-with index disclosure. The selected memory body is inlined. Bundle `2.1.0`
-adds `mono-agent-browser` **unselected**: the skill index and `ReadSkill`
-name list grow by one entry. Choosing a browser does not inline a workflow;
-reading it does not confer browser access. A retired selector forces full
+with index disclosure. The selected memory body is inlined. The bundle installs
+`mono-agent-browser` and `mono-agent-visuals` **unselected** for on-demand loading
+with `ReadSkill`. The visuals skill explains how to compose HTML and other rich
+replies. Choosing a browser does not inline a workflow; reading about it does
+not confer browser access. A retired selector forces full
 disclosure for the harness and console picker until removed. Full disclosure
 or denied `ReadSkill` leaves unselected instructions unavailable.
 

@@ -38,21 +38,21 @@ The folder convention is part of the standard [agent folder layout](/config/fold
 
 ## Skills generated with every agent
 
-`mono-agent init` creates two versioned project-local skills and selects only memory:
+`mono-agent init` creates versioned project-local skills and selects only memory:
 
 - `mono-agent-memory` explains the built-in memory tiers, prerequisites, and cost/quality tradeoffs. Configuration changes are made by editing `mono-agent.config.json` or `IDENTITY.md`, then running `validate` and restarting.
 - `mono-agent-browser` explains shared tabs, isolated sessions and human handoffs. It is installed **unselected**. In the console [ask normally](/observability/chrome-extension/#when-the-agent-uses-a-browser). `$mono-agent-browser` requests the instructions, not access. Neither the file nor the token is required to use browser tools.
+- `mono-agent-visuals` gives design advice and copyable examples for [HTML visuals and other rich replies](/tools/rich-replies/#local-files-inside-a-page). It is installed **unselected**. Ask for `$mono-agent-visuals` to request the guide explicitly; it does not grant file access or enable file publishing.
 
 Generated agents use `skillDisclosure: "index"`. The selected memory body
-is inlined. Browser guidance costs one index line (name and short description)
-and one `ReadSkill` name, not a workflow in each prompt. The model may request
-the body as needed. Selecting Chrome does not load it automatically. Full
-disclosure or denied `ReadSkill` can still show an index description but
-cannot load the unselected body. Disabling file, shell or web actions does
-not itself disable skill disclosure.
+is inlined. Browser and visual guidance each add an index line and a
+`ReadSkill` name, not a workflow in each prompt. The model can load either
+body as needed. Full disclosure or denied `ReadSkill` can still show an index
+description but cannot load the unselected body. Disabling file, shell or
+web actions does not itself disable skill disclosure.
 
-Bundle `2.1.0` adds the browser skill without changing memory's `2.0.0`
-contents. Upgrading binaries alone doesn't change an existing agent. Check
+Bundle `2.3.0` adds the visuals guide without changing the existing memory
+or browser skill contents. Upgrading binaries alone doesn't change an existing agent. Check
 managed drift in its folder and review before explicitly updating as shown
 below. Do this before rerunning init against an older incomplete bundle.
 The project updater does not edit your selections, custom skill roots, tool

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   access,
   link,
@@ -13,8 +14,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createContext, runInContext } from "node:vm";
 
 import type { AgentReplyAttachmentPart, AgentResponder, AgentResponse } from "@mono-agent/contracts";
+import { parse, parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReplyArtifactService, replyArtifactStorageBudgetFor, type ReplyArtifactService } from "../artifacts/reply-artifacts.js";
 import { createReplyPartBudget } from "../delivery/reply-part-budget.js";
@@ -211,6 +214,20 @@ describe("reply artifact publication", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])("teaches the web reply format with on-demand visuals skill available=%s", async (available) => {
+    const workspace = await tempDir();
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
+    const skills = available ? [{ name: "mono-agent-visuals", description: "Visual replies" }] : [];
+    expect(service.promptForRequest({ metadata: { source: "web" } } as never, skills)).toBe([
+      "Use visuals freely whenever they help: charts, diagrams, comparisons, timelines, mockups, interactive explainers.",
+      "Skip them for short answers and routine coding.",
+      `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder.`,
+      "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded); other files become download cards; a ```mermaid block draws a diagram.",
+      "Reference only files meant for everyone receiving this reply.",
+      ...(available ? ["For polished visuals, load the `mono-agent-visuals` skill once."] : []),
+    ].join(" "));
+  });
+
   it.each(["telegram", "slack"])("uses titles and path-free failure reasons for %s", async (channelId) => {
     const workspace = await tempDir();
     const service = createReplyArtifactService({ channelId, workspace, artifactDir: join(workspace, "artifacts") });
@@ -219,7 +236,7 @@ describe("reply artifact publication", () => {
     expect(response.parts).toBeUndefined();
     expect(response.text).toBe("Missing (couldn't attach: file not found) Private (couldn't attach: private file)");
     const prompt = service.promptForRequest({} as never);
-    expect(prompt).not.toContain("mermaid");
+    expect(prompt).not.toMatch(/mermaid|\.html|mono-agent-visuals/u);
     expect(prompt).toContain("Files arrive as attachments after your message.");
   });
 
@@ -571,5 +588,265 @@ describe("reply artifact publication", () => {
     expect(response).toEqual({ text, metadata: { runId: "other" } });
     await expect(reply(service, text, { async afterPublish() { throw new Error("cancelled"); } })).rejects.toThrow("cancelled");
     expect(await readdir(join(artifactDir, "reply-files"))).toEqual([".staging"]);
+  });
+});
+
+describe("local files in HTML reply artifacts", () => {
+  async function setup(options: Partial<Parameters<typeof createReplyArtifactService>[0]> = {}) {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir, ...options });
+    async function publish(path = "page.html", afterPublish?: () => Promise<void>) {
+      const response = await reply(service, references([path]), afterPublish === undefined ? {} : { afterPublish });
+      const part = attachments(response)[0]!;
+      expect(part).toMatchObject({ mediaType: "text/html" });
+      const { body } = await service.open({ conversationId: "delivery", reference: part.reference });
+      return { bytes: await collect(body), part };
+    }
+    return { workspace, artifactDir, publish, service };
+  }
+
+  function frameSources(page: string) {
+    return parseFragment(page).childNodes.flatMap((node) => {
+      if (!("tagName" in node) || node.tagName !== "iframe") return [];
+      return [Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]))];
+    });
+  }
+
+  it("embeds scripts, stylesheets, sources and posters using HTML positions and preserves other markup", async () => {
+    const { workspace, publish } = await setup();
+    const folder = join(workspace, "reports");
+    await mkdir(folder);
+    const entries = {
+      "page.html": [
+        '<!doctype html><HTML lang="en"><head>',
+        '<link rel="StyleSheet" href="theme.css" media="screen">',
+        '<SCRIPT type="module" src="code.js" data-kind="math">ignored</SCRIPT></head>',
+        '<body>Olá 🚲 <!-- <img src=plot.png> -->',
+        "<IMG alt='A &amp; B' SRC=plot%20%26%20legend.png>",
+        '<picture><source src=plot.webp><img src="https://files.example/plot.png"></picture>',
+        '<audio src="clip.mp3"></audio><video src=clip.mp4 poster="plot.webp"></video>',
+        '<link rel="icon" href="plot.webp"><img src="//files.example/plot.png">',
+        '</body></HTML>',
+      ].join("\n"),
+      "theme.css": 'p::after { content: "</style>" }',
+      "code.js": 'const example = "</ScRiPt>";',
+      "plot & legend.png": "png",
+      "plot.webp": "webp",
+      "clip.mp3": "audio",
+      "clip.mp4": "video",
+    };
+    for (const [file, contents] of Object.entries(entries)) await writeFile(join(folder, file), contents);
+    const { bytes } = await publish("reports/page.html");
+    expect(bytes.toString()).toBe([
+      '<!doctype html><HTML lang="en"><head>',
+      '<style media="screen">p::after { content: "<\\2f style>" }</style>',
+      '<SCRIPT type="module" data-kind="math">const example = "<\\/ScRiPt>";</SCRIPT></head>',
+      '<body>Olá 🚲 <!-- <img src=plot.png> -->',
+      "<IMG alt='A &amp; B' src=\"data:image/png;base64,cG5n\">",
+      '<picture><source src="data:image/webp;base64,d2VicA=="><img src="https://files.example/plot.png"></picture>',
+      '<audio src="data:audio/mpeg;base64,YXVkaW8="></audio><video src="data:video/mp4;base64,dmlkZW8=" poster="data:image/webp;base64,d2VicA=="></video>',
+      '<link rel="icon" href="plot.webp"><img src="//files.example/plot.png">',
+      '</body></HTML>',
+    ].join("\n"));
+  });
+
+  it.each([false, true])("runs classic deferred scripts after the body in source order (nested=%s)", async (nested) => {
+    const { workspace, publish } = await setup();
+    const authored = '<!doctype html><html><head><script defer src="first.js" data-order="first"></script>'
+      + '<script src="second.js" defer></script><script type="module" defer src="module.js"></script>'
+      + '<script async defer src="async.js"></script></head><body><p id="status">Report</p></body></html>';
+    await writeFile(join(workspace, "page.html"), nested ? '<iframe src="child.html"></iframe>' : authored);
+    if (nested) await writeFile(join(workspace, "child.html"), authored);
+    await writeFile(join(workspace, "first.js"), 'const statusPanel = document.getElementById("status");');
+    await writeFile(join(workspace, "second.js"), 'statusPanel.textContent += " ready";');
+    await writeFile(join(workspace, "module.js"), "export {};");
+    await writeFile(join(workspace, "async.js"), "void 0;");
+
+    const output = (await publish()).bytes.toString();
+    const page = nested ? frameSources(output)[0]!.srcdoc! : output;
+    expect(page).toBe('<!doctype html><html><head><script type="module" defer>export {};</script>'
+      + '<script async defer>void 0;</script></head><body><p id="status">Report</p>'
+      + '<script data-order="first">const statusPanel = document.getElementById("status");</script>'
+      + '<script>statusPanel.textContent += " ready";</script></body></html>');
+
+    const elements = (parent: DefaultTreeAdapterTypes.ParentNode): DefaultTreeAdapterTypes.Element[] =>
+      parent.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element => "tagName" in node);
+    const body = elements(elements(parse(page))[0]!).find((node) => node.tagName === "body")!;
+    const [paragraph, ...scripts] = elements(body);
+    const status = { textContent: "Report" };
+    const globals = createContext({ document: { getElementById: (id: string) => paragraph?.attrs[0]?.value === id ? status : null } });
+    for (const script of scripts) {
+      expect(script.tagName).toBe("script");
+      const text = script.childNodes[0];
+      if (!text || !("value" in text)) throw new Error("Expected script text");
+      runInContext(text.value, globals);
+    }
+    expect(status.textContent).toBe("Report ready");
+  });
+
+  it("keeps the page parseable after script text containing a comment opener and a script opener", async () => {
+    const { workspace, publish } = await setup();
+    await writeFile(join(workspace, "page.html"), '<script src="examples.js"></script><p>After the script</p>');
+    await writeFile(join(workspace, "examples.js"), 'const t = "<!--<script>";');
+    const { bytes } = await publish();
+    const [script, paragraph] = parseFragment(bytes.toString()).childNodes;
+    expect(script).toMatchObject({ tagName: "script", childNodes: [{ value: 'const t = "<\\!--<script>";' }] });
+    expect(paragraph).toMatchObject({ tagName: "p", childNodes: [{ value: "After the script" }] });
+  });
+
+  it("strips URL suffixes before looking up local files but preserves percent-encoded delimiters", async () => {
+    const { workspace, publish } = await setup();
+    await writeFile(join(workspace, "page.html"), '<script src="app.js?v=2#init"></script><link rel="stylesheet" href="s.css#x">'
+      + '<img src="results%23a%3Fb.svg?v=3"><img src="#section"><img src="?only=query">');
+    await writeFile(join(workspace, "app.js"), "void 2;");
+    await writeFile(join(workspace, "s.css"), "p{color:red}");
+    await writeFile(join(workspace, "results#a?b.svg"), "<svg/>");
+    expect((await publish()).bytes.toString()).toBe('<script>void 2;</script><style>p{color:red}</style>'
+      + '<img src="data:image/svg+xml;base64,PHN2Zy8+"><img src="#section"><img src="?only=query">');
+  });
+
+  it("embeds a sibling from the current run's output before cleanup", async () => {
+    const { artifactDir, publish } = await setup();
+    const output = join(artifactDir, "outbound", "run");
+    await mkdir(output, { recursive: true });
+    const page = join(output, "view.htm");
+    await writeFile(page, '<img src="plot.svg">');
+    await writeFile(join(output, "plot.svg"), "<svg/>");
+    const { bytes } = await publish(page, async () => { await rm(output, { recursive: true }); });
+    expect(bytes.toString()).toBe('<img src="data:image/svg+xml;base64,PHN2Zy8+">');
+  });
+
+  it("leaves missing, private, linked and out-of-run files in place without dropping the page", async () => {
+    const { workspace, artifactDir, publish } = await setup();
+    await mkdir(join(workspace, "assets"));
+    await mkdir(join(artifactDir, "outbound", "other-run"), { recursive: true });
+    await writeFile(join(workspace, "assets", "safe.png"), "safe");
+    await writeFile(join(workspace, ".env"), "private");
+    await writeFile(join(artifactDir, "outbound", "other-run", "hidden.svg"), "private");
+    await symlink(join(workspace, "assets", "safe.png"), join(workspace, "alias.png"));
+    await symlink(join(workspace, "assets"), join(workspace, "alias-dir"));
+    await link(join(workspace, ".env"), join(workspace, "linked.png"));
+    const unavailable = ["missing.png", ".env", "%2eenv", "artifacts/outbound/other-run/hidden.svg",
+      "alias.png", "alias-dir/safe.png", "linked.png"].map((path) => `<img src="${path}">`).join("\n");
+    await writeFile(join(workspace, "page.html"), `${unavailable}\n<img src="assets/safe.png">`);
+    expect((await publish()).bytes.toString()).toBe(`${unavailable}\n<img src="data:image/png;base64,c2FmZQ==">`);
+  });
+
+  it("leaves a dependency switched after authorization out of the published bytes", async () => {
+    let target: string;
+    let alias: string;
+    let opens = 0;
+    const { workspace, publish } = await setup({
+      async beforeSourceOpen() {
+        if (++opens !== 2) return;
+        await rm(alias);
+        await symlink(target, alias);
+      },
+    });
+    target = join(workspace, ".env");
+    alias = join(workspace, "asset.png");
+    await writeFile(target, "private");
+    await writeFile(alias, "public");
+    await writeFile(join(workspace, "page.html"), '<img src="asset.png">');
+    expect((await publish()).bytes.toString()).toBe('<img src="asset.png">');
+    expect(opens).toBe(2);
+  });
+
+  it("skips a self-include and a two-page cycle on the active stack, not repeated siblings", async () => {
+    const { workspace, publish } = await setup();
+    await writeFile(join(workspace, "page.html"), [
+      '<iframe src="./page.html" title="Self"></iframe>',
+      '<iframe src="child.html" title="Child"></iframe>',
+      '<iframe src="child.html" title="Again"></iframe>',
+      '<iframe src="child.html" srcdoc="Already written"></iframe>',
+    ].join("\n"));
+    const child = '<p>Child</p><iframe src="page.html"></iframe>';
+    await writeFile(join(workspace, "child.html"), child);
+    expect(frameSources((await publish()).bytes.toString())).toEqual([
+      { src: "./page.html", title: "Self" },
+      { srcdoc: child, title: "Child" },
+      { srcdoc: child, title: "Again" },
+      { src: "child.html", srcdoc: "Already written" },
+    ]);
+  });
+
+  it("escapes and embeds four nested frames, resolving each path from its own page", async () => {
+    const { workspace, publish } = await setup();
+    let directory = workspace;
+    for (let level = 0; level < 4; level++) {
+      await writeFile(join(directory, "page.html"), `<iframe title="Level ${level + 1}" src=next/page.html></iframe>`);
+      directory = join(directory, "next");
+      await mkdir(directory);
+    }
+    await writeFile(join(directory, "page.html"), '<p title="&quot; &amp; &lt;">Final frame</p><img src=plot.png>');
+    await writeFile(join(directory, "plot.png"), "image");
+    let page = (await publish()).bytes.toString();
+    for (let level = 1; level <= 4; level++) {
+      const [attrs] = frameSources(page);
+      expect(attrs).toMatchObject({ title: `Level ${level}`, srcdoc: expect.any(String) });
+      expect(attrs).not.toHaveProperty("src");
+      page = attrs!.srcdoc!;
+    }
+    expect(page).toBe('<p title="&quot; &amp; &lt;">Final frame</p><img src="data:image/png;base64,aW1hZ2U=">');
+  });
+
+  it("publishes invalid UTF-8 byte for byte, and leaves invalid text dependencies untouched", async () => {
+    const { workspace, publish } = await setup();
+    const bad = Buffer.concat([Buffer.from([0xff]), Buffer.from('<img src="existing.png">')]);
+    await writeFile(join(workspace, "bad.html"), bad);
+    await writeFile(join(workspace, "existing.png"), "image");
+    expect((await publish("bad.html")).bytes).toEqual(bad);
+    await writeFile(join(workspace, "page.html"), '<script src="bad.html"></script><iframe src="bad.html"></iframe>');
+    expect((await publish()).bytes.toString()).toBe('<script src="bad.html"></script><iframe src="bad.html"></iframe>');
+  });
+
+  it("rejects an oversized source page even if embedding would shrink it below the limit", async () => {
+    const beforeSourceOpen = vi.fn();
+    const { workspace, service } = await setup({ maxFileBytes: 48, beforeSourceOpen });
+    await writeFile(join(workspace, "page.html"), '<link rel="stylesheet" href="long-name-for-style.css">');
+    await writeFile(join(workspace, "long-name-for-style.css"), "p{}");
+    const response = await reply(service, references(["page.html"]));
+    expect(response.text).toBe("![File](reply-part:failed-too_large)");
+    expect(response.parts).toBeUndefined();
+    expect(beforeSourceOpen).toHaveBeenCalledOnce();
+  });
+
+  it("fails the page when any authorized dependency is too large, even if its text is invalid UTF-8", async () => {
+    const { workspace, service } = await setup({ maxFileBytes: 64 });
+    await writeFile(join(workspace, "page.html"), '<iframe src="child.html"></iframe>');
+    await writeFile(join(workspace, "child.html"), '<script src="too-big.js"></script>');
+    await writeFile(join(workspace, "too-big.js"), Buffer.alloc(65, 0xff));
+    const response = await reply(service, references(["page.html"]));
+    expect(response.text).toBe("![File](reply-part:failed-too_large)");
+    expect(response.parts).toBeUndefined();
+  });
+
+  it("rejects a page that grows beyond the finished byte limit", async () => {
+    const { workspace, service } = await setup({ maxFileBytes: 64 });
+    await writeFile(join(workspace, "page.html"), '<img src="plot.png">');
+    await writeFile(join(workspace, "plot.png"), Buffer.alloc(40));
+    const response = await reply(service, references(["page.html"]));
+    expect(response.text).toBe("![File](reply-part:failed-too_large)");
+    expect(response.parts).toBeUndefined();
+  });
+
+  it("uses the finished UTF-8 size and hash for storage admission, the manifest and the part", async () => {
+    const reserve = vi.fn(async (_bytes: number) => ({ async release() {} }));
+    const { workspace, artifactDir, publish } = await setup({
+      maxFileBytes: 128,
+      storageBudget: { ...replyArtifactStorageBudgetFor("test-budget", "unlimited"), reserve },
+    });
+    const output = '<p>Juin ☀</p><style>p{color:red}</style>';
+    await writeFile(join(workspace, "page.html"), '<p>Juin ☀</p><link rel="stylesheet" href="about-this-report.css">');
+    await writeFile(join(workspace, "about-this-report.css"), "p{color:red}");
+    const { bytes, part } = await publish();
+    const sizeBytes = Buffer.byteLength(output, "utf8");
+    const integrityId = `sha256:${createHash("sha256").update(output).digest("hex")}`;
+    expect(bytes.toString()).toBe(output);
+    expect(reserve).toHaveBeenNthCalledWith(1, sizeBytes + 16 * 1024);
+    expect(part).toMatchObject({ sizeBytes, integrityId });
+    const metadata = JSON.parse(await readFile(join(artifactDir, "reply-files", part.reference.id, "metadata.json"), "utf8"));
+    expect(metadata).toMatchObject({ sizeBytes, integrityId });
   });
 });

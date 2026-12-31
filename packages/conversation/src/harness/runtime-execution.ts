@@ -476,8 +476,11 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
       const capabilityContext = formatHostCapabilities(merged as Partial<RuntimeRunOptions>);
       // Context preparation precedes the request extension. Only now do we
       // know whether its tool boundary excludes inline reply publication.
+      const readSkillDenied = Array.isArray(merged.disallowedTools)
+        && merged.disallowedTools.some((name) => name === "*" || name === "ReadSkill" || name === "read_skill");
       const replyGuidance = requestExtension?.toolPolicyOverride === undefined
-        ? options.replyGuidanceForRequest?.(request) : undefined;
+        ? options.replyGuidanceForRequest?.(request, readSkillDenied ? [] : skillDisclosureEntries)
+        : undefined;
       const currentTurnContext = `${context.turnContext}\n\n${capabilityContext}`
         + (replyGuidance === undefined ? "" : `\n\n${replyGuidance}`);
       const speakerMessage = request.continuation === undefined
