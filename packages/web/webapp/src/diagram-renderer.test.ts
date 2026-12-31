@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { VISUAL_PALETTE } from "../../src/visual-palette.js";
 import {
   DIAGRAM_RENDERER_CACHE,
+  diagramLoadFailed,
   diagramErrorLine,
   diagramThemeVariables,
   mixColors,
@@ -99,6 +100,13 @@ describe("diagram renderer", () => {
     thinGanttAxis(root, "sans-serif");
     expect(root.querySelectorAll(".tick line")).toHaveLength(6);
     expect([...root.querySelectorAll(".tick text")].map((text) => text.getAttribute("x"))).toEqual(["0", "80", "200"]);
+  });
+
+  it("never reads Mermaid's own source errors as a renderer that could not load", () => {
+    const quoted = Object.assign(new Error("No diagram type detected matching given configuration for text: flowchrt TD\n  A[Load failed]"), { code: "UNSUPPORTED_DIAGRAM" });
+    expect(diagramLoadFailed(quoted)).toBe(false);
+    expect(diagramLoadFailed(Object.assign(new Error("Failed to fetch dynamically imported module: x"), { code: "SYNTAX" }))).toBe(false);
+    expect(diagramLoadFailed(new TypeError("Failed to fetch dynamically imported module: x"))).toBe(true);
   });
 
   it("reports a failure in one line", () => {

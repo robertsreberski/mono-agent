@@ -7,7 +7,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
-import { diagramTheme, paletteFills, renderDiagram } from "../diagram-renderer";
+import { diagramLoadFailed, diagramTheme, paletteFills, renderDiagram } from "../diagram-renderer";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
 import type { WebMessage } from "../types";
@@ -348,6 +348,36 @@ describe("Mermaid diagrams in replies", () => {
       expect(svg).toContain(`--mermaid-doneTaskBkgColor,${fills[8]}`);
       view.unmount();
     }
+  });
+
+  it("reads Mermaid's own source error as a source error, even when the source says Load failed", async () => {
+    const error = await renderDiagram("flowchrt TD\n  A[Load failed] --> B[Failed to fetch]", diagramTheme()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(diagramLoadFailed(error)).toBe(false);
+  });
+
+  it("puts the year on a gantt axis whose short dates would repeat", async () => {
+    const decades = [
+      "gantt", "  dateFormat YYYY-MM-DD", "  section Plan",
+      "  Phase one :p1, 2020-01-01, 2030-01-01", "  Phase two :p2, after p1, 2040-01-01",
+    ].join("\n");
+    const { svg } = await renderDiagram(decades, diagramTheme(), 816);
+    const labels = [...new DOMParser().parseFromString(svg, "image/svg+xml").querySelectorAll(".grid .tick text")].map((text) => text.textContent ?? "");
+    expect(labels.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(labels.every((label) => /20[234]\d/u.test(label))).toBe(true);
+    // Short dates stay where they do not repeat.
+    const short = await renderDiagram(GANTT, diagramTheme(), 816);
+    expect(short.svg).toContain(">5 Jan<");
+  });
+
+  it("labels a clickable gantt task in the theme's text, readable on its bar", async () => {
+    await commands.emulateColorScheme("dark");
+    const clickable = `${GANTT}\n  click a2 href "https://example.test/ranking"`;
+    const { svg } = await renderDiagram(clickable, diagramTheme(), 816);
+    expect(svg).not.toContain("#003163");
+    const label = labelContrasts(svg).find(({ text }) => text === "Ranking v2")!;
+    expect(label.ratio).toBeGreaterThanOrEqual(4.5);
   });
 
   it.each([["default", GANTT], ["%Y-%m-%d", GANTT.replace("dateFormat YYYY-MM-DD", "dateFormat YYYY-MM-DD\n  axisFormat %Y-%m-%d")]])(

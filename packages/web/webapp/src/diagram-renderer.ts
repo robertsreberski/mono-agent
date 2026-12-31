@@ -203,6 +203,9 @@ export function diagramErrorLine(error: unknown): string {
   return line.length > 0 ? line : "Mermaid could not read this diagram.";
 }
 
+/** Mermaid's error codes for source it cannot draw. */
+const SOURCE_ERRORS = new Set(["SYNTAX", "SEMANTIC", "UNSUPPORTED_DIAGRAM", "UNSUPPORTED_FORMAT", "LIMIT"]);
+
 let measure: CanvasRenderingContext2D | null | undefined;
 
 /**
@@ -236,6 +239,10 @@ export function thinGanttAxis(root: Element, fontFamily: string): void {
  * dynamic import differently; Vite reports a failed preload as its own error.
  */
 export function diagramLoadFailed(error: unknown): boolean {
+  // Mermaid quotes the source in its own errors, so its source-error codes
+  // decide before any wording does.
+  const code = (error as { readonly code?: unknown } | null)?.code;
+  if (typeof code === "string" && SOURCE_ERRORS.has(code)) return false;
   for (let cause = error, depth = 0; cause instanceof Error && depth < 5; cause = cause.cause, depth += 1) {
     if (/dynamically imported module|importing a module script failed|unable to preload|failed to fetch|load failed/iu.test(cause.message)) return true;
   }
@@ -252,26 +259,42 @@ export function diagramLoadFailed(error: unknown): boolean {
  */
 export async function renderDiagram(code: string, theme: DiagramTheme, width?: number): Promise<RenderedDiagram> {
   const api = await loadMermaid();
-  const result = await api.render(`diagram-${crypto.randomUUID()}`, code, {
-    config: {
-      theme: "base",
-      themeVariables: diagramThemeVariables(theme),
-      fontFamily: theme.fontFamily,
-      // A centred group title sits where an incoming edge enters the group;
-      // `auto` moves it to the first place no edge crosses.
-      groupTitlePosition: "auto",
-      // A gantt chart fits the space it is shown in; its axis says "5 Jan"
-      // rather than "2026-01-05", so the dates fit beside each other.
-      ...(width === undefined ? {} : { gantt: { useWidth: Math.max(GANTT_MIN_WIDTH, Math.floor(width)), axisFormat: "%-d %b" } }),
-    },
-  });
-  const document = new DOMParser().parseFromString(result.svg, "image/svg+xml");
+  const draw = async (shortDates: boolean) => {
+    const result = await api.render(`diagram-${crypto.randomUUID()}`, code, {
+      config: {
+        theme: "base",
+        themeVariables: diagramThemeVariables(theme),
+        fontFamily: theme.fontFamily,
+        // A centred group title sits where an incoming edge enters the group;
+        // `auto` moves it to the first place no edge crosses.
+        groupTitlePosition: "auto",
+        // A gantt chart fits the space it is shown in; its axis says "5 Jan"
+        // rather than "2026-01-05", so the dates fit beside each other. An
+        // author's own `axisFormat` wins over both.
+        ...(width === undefined ? {} : {
+          gantt: { useWidth: Math.max(GANTT_MIN_WIDTH, Math.floor(width)), ...(shortDates ? { axisFormat: "%-d %b" } : {}) },
+        }),
+      },
+    });
+    return { result, document: new DOMParser().parseFromString(result.svg, "image/svg+xml") };
+  };
+  let { result, document } = await draw(true);
+  if (result.diagramType === "gantt") {
+    // Ticks a year or more apart all read "1 Jan": draw again with the year.
+    const labels = [...document.querySelectorAll(".grid .tick text")].map((text) => text.textContent);
+    if (new Set(labels).size < labels.length) ({ result, document } = await draw(false));
+  }
   const root = document.documentElement;
   const size = root.localName === "svg" ? viewBoxSize(root) : undefined;
   if (size === undefined) throw new Error("Mermaid returned a drawing without a size.");
   root.setAttribute("width", String(size.width));
   root.setAttribute("height", String(size.height));
-  if (result.diagramType === "gantt") thinGanttAxis(root, theme.fontFamily);
+  if (result.diagramType === "gantt") {
+    thinGanttAxis(root, theme.fontFamily);
+    // Mermaid paints a clickable task's label a fixed dark blue; it takes the
+    // theme's text, as every other bar label does.
+    for (const label of root.querySelectorAll("text.clickable")) label.setAttribute("fill", theme.colors["--text"]);
+  }
   // On the panel, not transparent: the viewer's dark backdrop and a downloaded
   // copy on any background keep the contrast the drawing was made for.
   const [x, y] = root.getAttribute("viewBox")!.trim().split(/[\s,]+/u);
