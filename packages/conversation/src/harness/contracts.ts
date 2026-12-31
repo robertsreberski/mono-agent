@@ -7,7 +7,7 @@ import type { RunRecorder, RunSummary, RuntimeEventLike } from "@mono-agent/obse
 import type { MonoRuntimeLike, RuntimeModelReference, RuntimeRunOptions } from "@mono-agent/turn/host/types";
 import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 
-import type { BuiltAgentContext } from "../context/index.js";
+import type { BuiltAgentContext, SkillIndexSummary } from "../context/index.js";
 import type { SkillsCache } from "../skills/index.js";
 import type { HistoryToolAvailability } from "../tool-history/nested-history.js";
 import type { ToolHistoryReader } from "../tool-history/reader.js";
@@ -429,8 +429,11 @@ export interface ConversationHarnessOptions {
   readonly backgroundProcessJobsAvailable?: (
     input: { readonly request: ConversationHarnessRequest; readonly runId: string },
   ) => boolean;
-  /** Per-turn delivery guidance, selected after request policy is known. */
-  readonly replyGuidanceForRequest?: (request: ConversationHarnessRequest) => string | undefined;
+  /** Per-turn delivery guidance, with the turn's on-demand skill entries after policy. */
+  readonly replyGuidanceForRequest?: (
+    request: ConversationHarnessRequest,
+    onDemandSkills: readonly SkillIndexSummary[],
+  ) => string | undefined;
   /** Best-effort enrichment applied only to the assistant history entry. */
   readonly turnHistoryEnricher?: ConversationHarnessTurnHistoryEnricher;
   readonly toolPolicy?: ToolPolicy;

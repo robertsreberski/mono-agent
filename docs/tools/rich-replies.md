@@ -91,14 +91,16 @@ When the file is published, paths resolve relative to the HTML file that uses
 them, including inside nested pages. The publisher embeds local `src` on `img`,
 `source`, `audio` and `video`, plus video `poster`, as data URLs. It inlines
 `script src` and `link rel="stylesheet"` and turns local HTML iframe sources
-into `srcdoc` pages. A page already in the current chain of includes is skipped.
+into `srcdoc` pages. Queries and fragments on these attributes are ignored for
+file lookup. A page already in the current chain of includes is skipped.
 URLs with schemes, CSS `url()` and `@import`, JS imports and fetches, and
 `srcset` are not followed. Don't rely on network requests from a console visual.
 
 Each dependency passes the same private-file checks as a reply attachment.
 Unavailable, private or symlinked dependencies are left as written and the
-page still publishes. The file limit and storage budget apply to the finished
-page, including everything it embeds. Reference only files intended for every
+page still publishes. The file limit applies to the source page, each dependency,
+and the finished page. An oversized file fails publication; the storage budget
+counts the finished page, including everything it embeds. Reference only files intended for every
 recipient. Telegram and Slack deliver the finished page as an attachment, not
 as a sandboxed console visual.
 

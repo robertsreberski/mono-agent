@@ -14,9 +14,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createContext, runInContext } from "node:vm";
 
 import type { AgentReplyAttachmentPart, AgentResponder, AgentResponse } from "@mono-agent/contracts";
-import { parseFragment } from "parse5";
+import { parse, parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReplyArtifactService, replyArtifactStorageBudgetFor, type ReplyArtifactService } from "../artifacts/reply-artifacts.js";
 import { createReplyPartBudget } from "../delivery/reply-part-budget.js";
@@ -213,16 +214,17 @@ describe("reply artifact publication", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
-  it("teaches the full visual reply format only in the web console", async () => {
+  it.each([true, false])("teaches the web reply format with on-demand visuals skill available=%s", async (available) => {
     const workspace = await tempDir();
     const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
-    expect(service.promptForRequest({ metadata: { source: "web" } } as never)).toBe([
+    const skills = available ? [{ name: "mono-agent-visuals", description: "Visual replies" }] : [];
+    expect(service.promptForRequest({ metadata: { source: "web" } } as never, skills)).toBe([
       "Use visuals freely whenever they help: charts, diagrams, comparisons, timelines, mockups, interactive explainers.",
       "Skip them for short answers and routine coding.",
       `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder.`,
       "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded); other files become download cards; a ```mermaid block draws a diagram.",
       "Reference only files meant for everyone receiving this reply.",
-      "For polished visuals, load the `mono-agent-visuals` skill once.",
+      ...(available ? ["For polished visuals, load the `mono-agent-visuals` skill once."] : []),
     ].join(" "));
   });
 
@@ -649,6 +651,61 @@ describe("local files in HTML reply artifacts", () => {
     ].join("\n"));
   });
 
+  it.each([false, true])("runs classic deferred scripts after the body in source order (nested=%s)", async (nested) => {
+    const { workspace, publish } = await setup();
+    const authored = '<!doctype html><html><head><script defer src="first.js" data-order="first"></script>'
+      + '<script src="second.js" defer></script><script type="module" defer src="module.js"></script>'
+      + '<script async defer src="async.js"></script></head><body><p id="status">Report</p></body></html>';
+    await writeFile(join(workspace, "page.html"), nested ? '<iframe src="child.html"></iframe>' : authored);
+    if (nested) await writeFile(join(workspace, "child.html"), authored);
+    await writeFile(join(workspace, "first.js"), 'const statusPanel = document.getElementById("status");');
+    await writeFile(join(workspace, "second.js"), 'statusPanel.textContent += " ready";');
+    await writeFile(join(workspace, "module.js"), "export {};");
+    await writeFile(join(workspace, "async.js"), "void 0;");
+
+    const output = (await publish()).bytes.toString();
+    const page = nested ? frameSources(output)[0]!.srcdoc! : output;
+    expect(page).toBe('<!doctype html><html><head><script type="module" defer>export {};</script>'
+      + '<script async defer>void 0;</script></head><body><p id="status">Report</p>'
+      + '<script data-order="first">const statusPanel = document.getElementById("status");</script>'
+      + '<script>statusPanel.textContent += " ready";</script></body></html>');
+
+    const elements = (parent: DefaultTreeAdapterTypes.ParentNode): DefaultTreeAdapterTypes.Element[] =>
+      parent.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element => "tagName" in node);
+    const body = elements(elements(parse(page))[0]!).find((node) => node.tagName === "body")!;
+    const [paragraph, ...scripts] = elements(body);
+    const status = { textContent: "Report" };
+    const globals = createContext({ document: { getElementById: (id: string) => paragraph?.attrs[0]?.value === id ? status : null } });
+    for (const script of scripts) {
+      expect(script.tagName).toBe("script");
+      const text = script.childNodes[0];
+      if (!text || !("value" in text)) throw new Error("Expected script text");
+      runInContext(text.value, globals);
+    }
+    expect(status.textContent).toBe("Report ready");
+  });
+
+  it("keeps the page parseable after script text containing a comment opener and a script opener", async () => {
+    const { workspace, publish } = await setup();
+    await writeFile(join(workspace, "page.html"), '<script src="examples.js"></script><p>After the script</p>');
+    await writeFile(join(workspace, "examples.js"), 'const t = "<!--<script>";');
+    const { bytes } = await publish();
+    const [script, paragraph] = parseFragment(bytes.toString()).childNodes;
+    expect(script).toMatchObject({ tagName: "script", childNodes: [{ value: 'const t = "<\\!--<script>";' }] });
+    expect(paragraph).toMatchObject({ tagName: "p", childNodes: [{ value: "After the script" }] });
+  });
+
+  it("strips URL suffixes before looking up local files but preserves percent-encoded delimiters", async () => {
+    const { workspace, publish } = await setup();
+    await writeFile(join(workspace, "page.html"), '<script src="app.js?v=2#init"></script><link rel="stylesheet" href="s.css#x">'
+      + '<img src="results%23a%3Fb.svg?v=3"><img src="#section"><img src="?only=query">');
+    await writeFile(join(workspace, "app.js"), "void 2;");
+    await writeFile(join(workspace, "s.css"), "p{color:red}");
+    await writeFile(join(workspace, "results#a?b.svg"), "<svg/>");
+    expect((await publish()).bytes.toString()).toBe('<script>void 2;</script><style>p{color:red}</style>'
+      + '<img src="data:image/svg+xml;base64,PHN2Zy8+"><img src="#section"><img src="?only=query">');
+  });
+
   it("embeds a sibling from the current run's output before cleanup", async () => {
     const { artifactDir, publish } = await setup();
     const output = join(artifactDir, "outbound", "run");
@@ -744,6 +801,27 @@ describe("local files in HTML reply artifacts", () => {
     expect((await publish()).bytes.toString()).toBe('<script src="bad.html"></script><iframe src="bad.html"></iframe>');
   });
 
+  it("rejects an oversized source page even if embedding would shrink it below the limit", async () => {
+    const beforeSourceOpen = vi.fn();
+    const { workspace, service } = await setup({ maxFileBytes: 48, beforeSourceOpen });
+    await writeFile(join(workspace, "page.html"), '<link rel="stylesheet" href="long-name-for-style.css">');
+    await writeFile(join(workspace, "long-name-for-style.css"), "p{}");
+    const response = await reply(service, references(["page.html"]));
+    expect(response.text).toBe("![File](reply-part:failed-too_large)");
+    expect(response.parts).toBeUndefined();
+    expect(beforeSourceOpen).toHaveBeenCalledOnce();
+  });
+
+  it("fails the page when any authorized dependency is too large, even if its text is invalid UTF-8", async () => {
+    const { workspace, service } = await setup({ maxFileBytes: 64 });
+    await writeFile(join(workspace, "page.html"), '<iframe src="child.html"></iframe>');
+    await writeFile(join(workspace, "child.html"), '<script src="too-big.js"></script>');
+    await writeFile(join(workspace, "too-big.js"), Buffer.alloc(65, 0xff));
+    const response = await reply(service, references(["page.html"]));
+    expect(response.text).toBe("![File](reply-part:failed-too_large)");
+    expect(response.parts).toBeUndefined();
+  });
+
   it("rejects a page that grows beyond the finished byte limit", async () => {
     const { workspace, service } = await setup({ maxFileBytes: 64 });
     await writeFile(join(workspace, "page.html"), '<img src="plot.png">');
@@ -756,7 +834,7 @@ describe("local files in HTML reply artifacts", () => {
   it("uses the finished UTF-8 size and hash for storage admission, the manifest and the part", async () => {
     const reserve = vi.fn(async (_bytes: number) => ({ async release() {} }));
     const { workspace, artifactDir, publish } = await setup({
-      maxFileBytes: 42,
+      maxFileBytes: 128,
       storageBudget: { ...replyArtifactStorageBudgetFor("test-budget", "unlimited"), reserve },
     });
     const output = '<p>Juin ☀</p><style>p{color:red}</style>';

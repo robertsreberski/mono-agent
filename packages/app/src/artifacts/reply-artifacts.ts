@@ -36,7 +36,7 @@ import {
   type ReplyReferenceFailureCode,
   type AgentResponder,
 } from "@mono-agent/contracts";
-import type { ConversationHarnessRequest } from "@mono-agent/conversation";
+import type { ConversationHarnessRequest, SkillIndexSummary } from "@mono-agent/conversation";
 import {
   inlineReplyMode, inlineReplyPrompt, localReplyImages, rewriteInlineReply,
   type InlineReply, type PublishedImage,
@@ -106,7 +106,7 @@ interface ReplyArtifactServiceOptions {
 }
 
 export interface ReplyArtifactService {
-  promptForRequest(request: ConversationHarnessRequest): string | undefined;
+  promptForRequest(request: ConversationHarnessRequest, onDemandSkills?: readonly SkillIndexSummary[]): string | undefined;
   readonly createExtension: RuntimeOptionsExtension;
   wrapResponder(responder: AgentResponder): AgentResponder;
   open(request: AgentReplyArtifactOpenRequest): Promise<AgentReplyArtifactStream>;
@@ -292,7 +292,7 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
         if (!sourceStat.isFile()) throw new CodedError("artifact_publish_failed", "Only regular files can be published.");
         const mediaType = normalizeMediaType(input.mediaType, path);
         const htmlBytes = mediaType === "text/html" ? await embedLocalFiles({
-          path: resolve(workspace, path), mediaType, ...await readSourceBytes(source, sourceStat),
+          path: resolve(workspace, path), mediaType, ...await readSourceBytes(source, sourceStat, maxFileBytes),
         }, async (absolutePath) => {
           try {
             const dependency = await openSource(absolutePath, true);
@@ -300,12 +300,13 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
               return {
                 path: dependency.path,
                 mediaType: normalizeMediaType(undefined, dependency.path),
-                ...await readSourceBytes(dependency.source, await dependency.source.stat()),
+                ...await readSourceBytes(dependency.source, await dependency.source.stat(), maxFileBytes),
               };
             } finally {
               await dependency.source.close();
             }
-          } catch {
+          } catch (error) {
+            if (error instanceof CodedError && error.code === "artifact_too_large") throw error;
             // An unavailable dependency leaves its original reference intact.
             return undefined;
           }
@@ -612,7 +613,10 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
 
   return {
     createExtension, wrapResponder, open, cleanupExpired,
-    promptForRequest: (request) => inlineReplyPrompt(inlineReplyMode(options, request), workspace),
+    promptForRequest: (request, onDemandSkills) => inlineReplyPrompt(
+      inlineReplyMode(options, request), workspace,
+      onDemandSkills?.some(({ name }) => name === "mono-agent-visuals") ?? false,
+    ),
   };
 }
 
@@ -723,7 +727,10 @@ interface AuthorizedSource {
   close(): Promise<void>;
 }
 
-async function readSourceBytes(source: AuthorizedSource, snapshot: Stats) {
+async function readSourceBytes(source: AuthorizedSource, snapshot: Stats, maxFileBytes: number) {
+  if (snapshot.size > maxFileBytes) {
+    throw new CodedError("artifact_too_large", `Generated files may not exceed ${maxFileBytes} bytes.`);
+  }
   const bytes = Buffer.allocUnsafe(snapshot.size);
   let offset = 0;
   while (offset < bytes.byteLength) {

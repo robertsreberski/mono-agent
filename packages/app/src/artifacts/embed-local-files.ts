@@ -17,6 +17,7 @@ interface LocalReference {
   readonly name: string;
   readonly startTag?: Token.Location;
   readonly endTag?: Token.Location;
+  readonly deferAttribute?: Token.Location;
   readonly styleAttributes?: string;
 }
 
@@ -33,27 +34,41 @@ export async function embedLocalFiles(
   return page === undefined ? root.bytes : Buffer.from(await embed(page, root.path), "utf8");
 
   async function embed(page: string, pagePath: string): Promise<string> {
+    const { references, documentEnd } = findReferences(page);
     const pieces: string[] = [];
+    const deferred: string[] = [];
+    let deferredIndex: number | undefined;
     let end = page.length;
     let bytes = 0;
-    const append = (piece: string) => {
+    const append = (piece: string, destination = pieces) => {
       bytes += Buffer.byteLength(piece, "utf8");
       // Each piece is already final. A nested page can only grow when escaped.
       if (bytes > maxBytes) {
         throw new CodedError("artifact_too_large", `Generated files may not exceed ${maxBytes} bytes.`);
       }
-      pieces.push(piece);
+      destination.push(piece);
     };
-    for (const reference of findReferences(page)) {
+    const appendSource = (start: number) => {
+      // Mark the insertion point in the unchanged source while assembling backwards.
+      if (deferredIndex === undefined && start <= documentEnd && documentEnd <= end) {
+        append(page.slice(documentEnd, end));
+        deferredIndex = pieces.length;
+        append(page.slice(start, documentEnd));
+      } else {
+        append(page.slice(start, end));
+      }
+    };
+    for (const reference of references) {
       const file = await readLocal(resolve(dirname(pagePath), reference.path));
       if (file === undefined) continue;
       const replacement = await render(reference, file, page);
       if (replacement === undefined) continue;
-      append(page.slice(reference.range.endOffset, end));
-      append(replacement);
+      appendSource(reference.range.endOffset);
+      append(replacement, reference.deferAttribute === undefined ? pieces : deferred);
       end = reference.range.startOffset;
     }
-    append(page.slice(0, end));
+    appendSource(0);
+    if (deferred.length) pieces.splice(deferredIndex ?? 0, 0, deferred.reverse().join(""));
     return pieces.reverse().join("");
   }
 
@@ -76,40 +91,63 @@ export async function embedLocalFiles(
     if (reference.kind === "style") {
       return `<style${reference.styleAttributes ?? ""}>${body.replace(/<\/(?=style)/giu, "<\\2f ")}</style>`;
     }
-    const { startTag, endTag, attribute } = reference;
+    const { startTag, endTag, attribute, deferAttribute } = reference;
     if (startTag === undefined) return;
-    let start = attribute.startOffset;
-    while (start > startTag.startOffset && "\t\n\f\r ".includes(page[start - 1]!)) start--;
-    const open = page.slice(startTag.startOffset, start) + page.slice(attribute.endOffset, startTag.endOffset);
+    let open = page.slice(startTag.startOffset, startTag.endOffset);
+    const removedAttributes = deferAttribute === undefined ? [attribute]
+      : [attribute, deferAttribute].sort((a, b) => b.startOffset - a.startOffset);
+    for (const removed of removedAttributes) {
+      let start = removed.startOffset;
+      while (start > startTag.startOffset && "\t\n\f\r ".includes(page[start - 1]!)) start--;
+      open = open.slice(0, start - startTag.startOffset) + open.slice(removed.endOffset - startTag.startOffset);
+    }
     const close = endTag === undefined ? "</script>" : page.slice(endTag.startOffset, endTag.endOffset);
-    return `${open}${body.replace(/<(?=\/script)/giu, "<\\")}${close}`;
+    // An HTML comment opener combined with a script opener can keep the parser
+    // in the double-escaped state, where the real closing tag is only text.
+    const script = body.includes("<!--") && /<script/iu.test(body) ? body.replaceAll("<!--", "<\\!--") : body;
+    return `${open}${script.replace(/<(?=\/script)/giu, "<\\")}${close}`;
   }
 }
 
-function findReferences(page: string): LocalReference[] {
-  const pending: DefaultTreeAdapterTypes.Node[] = [parse(page, { sourceCodeLocationInfo: true })];
+function findReferences(page: string) {
+  const pending: { node: DefaultTreeAdapterTypes.Node; inTemplate: boolean }[] = [
+    { node: parse(page, { sourceCodeLocationInfo: true }), inTemplate: false },
+  ];
   const references: LocalReference[] = [];
+  let bodyEnd: number | undefined;
+  let htmlEnd: number | undefined;
   while (pending.length) {
-    const node = pending.pop()!;
-    if ("childNodes" in node) for (const child of node.childNodes) pending.push(child);
+    const { node, inTemplate } = pending.pop()!;
+    if ("childNodes" in node) for (const child of node.childNodes) pending.push({ node: child, inTemplate });
     if (!("tagName" in node) || node.namespaceURI !== html.NS.HTML) continue;
-    if (node.tagName === "template") pending.push((node as DefaultTreeAdapterTypes.Template).content);
+    if (node.tagName === "template") pending.push({ node: (node as DefaultTreeAdapterTypes.Template).content, inTemplate: true });
     const location = node.sourceCodeLocation;
+    if (node.tagName === "body") bodyEnd = location?.endTag?.startOffset;
+    if (node.tagName === "html") htmlEnd = location?.endTag?.startOffset;
     if (!location?.attrs) continue;
     const value = (name: string) => node.attrs.find((attribute) => attribute.name === name)?.value;
     function add(kind: LocalReference["kind"], name: string, range?: Token.Location, extra?: Partial<LocalReference>) {
-      const path = value(name)?.trim();
+      // A suffix belongs to the URL, not to the filename. Percent-encoded
+      // delimiters still go through the ordinary authorized filename lookup.
+      const path = value(name)?.trim().split(/[?#]/u, 1)[0];
       const attribute = location?.attrs?.[name];
-      if (!path || !attribute || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(path)) return;
+      if (!path || !attribute || /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(path)) return;
       references.push({ kind, path, attribute, range: range ?? attribute, name, ...extra });
     }
     switch (node.tagName) {
       case "script":
         if (location.startTag) {
+          // Inline classic scripts ignore defer, so run those after the body.
+          // Module scripts defer by default, and template content stays inert.
+          const language = value("language");
+          const type = (value("type") ?? (language ? `text/${language}` : "")).trim().toLowerCase();
+          const classic = type === "" || /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/u.test(type);
+          const deferAttribute = classic && !inTemplate && value("async") === undefined ? location.attrs.defer : undefined;
           // An unclosed raw-text script consumes the rest of the source.
           add("script", "src", { ...location, endOffset: location.endTag?.endOffset ?? page.length }, {
             startTag: location.startTag,
             ...(location.endTag === undefined ? {} : { endTag: location.endTag }),
+            ...(deferAttribute === undefined ? {} : { deferAttribute }),
           });
         }
         break;
@@ -136,7 +174,8 @@ function findReferences(page: string): LocalReference[] {
     }
   }
   // The parsed tree can reorder elements (e.g. tables); edits use source order.
-  return references.sort((left, right) => right.range.startOffset - left.range.startOffset);
+  references.sort((left, right) => right.range.startOffset - left.range.startOffset);
+  return { references, documentEnd: bodyEnd ?? htmlEnd ?? page.length };
 }
 
 function decode(bytes: Buffer): string | undefined {

@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
@@ -60,7 +60,7 @@ it("publishes before run-output cleanup without a loopback and keeps references 
     expect(prompts[0]).toContain(`Save files under ${root}`);
     expect(prompts[0]).toContain("```mermaid");
     expect(prompts[0]).toContain("`.html` file runs as a live sandboxed page");
-    expect(prompts[0]).toContain("`mono-agent-visuals`");
+    expect(prompts[0]).not.toContain("`mono-agent-visuals`");
     await respond("web:elsewhere");
     await respond("web:thread");
     await respond("web:thread");
@@ -68,6 +68,45 @@ it("publishes before run-output cleanup without a loopback and keeps references 
     expect(prompts[2]).toContain("Host note: Couldn't attach in your previous reply: ![Missing](tmp/gone.png) (file not found).");
     expect(prompts[3]).not.toContain("Couldn't attach");
     expect(JSON.stringify(await historyStore.load("web:thread"))).not.toContain("Couldn't attach");
+  } finally {
+    await harness.dispose?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])("offers the installed guide through the live skill index (ReadSkill denied=%s)", async (denied) => {
+  const root = await mkdtemp(join(tmpdir(), "reply-visual-skill-"));
+  const identityPath = join(root, "IDENTITY.md");
+  const skillsRoot = join(root, "custom-skills");
+  const files = createReplyArtifactService({ channelId: "tui", artifactDir: join(root, "artifacts"), workspace: root });
+  const runtime = vi.fn(async () => ({ text: "Okay" }));
+  const harness = createConversationHarness({
+    identityPath, skillsRoot, skillDisclosure: "index",
+    model: { provider: "faux", model: "fixture", reference: "faux:fixture" },
+    toolPolicy: { allowedTools: ["*"], disallowedTools: denied ? ["ReadSkill"] : [] },
+    replyGuidanceForRequest: files.promptForRequest,
+    runtime: { run: runtime },
+  });
+  const run = () => harness.run({ conversationId: "web:thread", userMessage: "Status?",
+    metadata: { source: "web" }, abortSignal: new AbortController().signal });
+  try {
+    await writeFile(identityPath, "You are a fictional agent.");
+    await mkdir(skillsRoot);
+    await run();
+    expect(runtime).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      messages: expect.arrayContaining([expect.objectContaining({ content: expect.stringContaining("live sandboxed page") })]),
+    }));
+    const guideSentence = "For polished visuals, load the `mono-agent-visuals` skill once.";
+    expect(JSON.stringify(runtime.mock.lastCall)).not.toContain(guideSentence);
+    const folder = join(skillsRoot, "mono-agent-visuals");
+    await mkdir(folder);
+    await writeFile(join(folder, "SKILL.md"), "Guide to visual replies.");
+    await run();
+    expect(runtime).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      skills: [{ name: "mono-agent-visuals", description: "Guide to visual replies." }],
+    }));
+    if (denied) expect(JSON.stringify(runtime.mock.lastCall)).not.toContain(guideSentence);
+    else expect(JSON.stringify(runtime.mock.lastCall)).toContain(guideSentence);
   } finally {
     await harness.dispose?.();
     await rm(root, { recursive: true, force: true });

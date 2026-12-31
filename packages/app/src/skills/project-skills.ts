@@ -92,7 +92,7 @@ version: ${PROJECT_SKILL_VERSION}
 1. **Pick the smallest form.** Use a sentence for one result, a table for exact comparisons, Mermaid for flows, an image or SVG for something already drawn, and HTML for custom layout or interaction. Put \`![Search latency](tmp/latency.html)\` on its own line for a full-width visual. Put links in your reply text.
 2. **Publish one page.** Save it under the workspace. Nothing loads from the network. The host resolves paths relative to their page: \`img\`, \`source\`, \`audio\`, and \`video\` sources and video posters become data URLs; scripts and stylesheet links are inlined; a local HTML iframe becomes a nested page. CSS \`url()\` and \`@import\`, JS imports and fetches, and \`srcset\` aren't followed. Inline those dependencies yourself.
 3. **Start with a fragment.** Save either example as an \`.html\` file to use the kit. A full document gets console colours and base defaults, not the kit. Write your own CSS there; in a fragment it overrides the kit.
-4. **Use kit classes.** \`.grid\`, \`.stat\` and \`.card\` lay out stats; \`.tag.accent\` marks a recommendation. Use \`.bars\` with \`--max\` and \`--v\`, or \`.chart\` with \`.x\`, \`.y\`, \`.pin\` and optional \`.legend\`. Bars and charts stop at 640px; set \`--h\` to override chart height. Try \`.timeline\` for events and \`.scroll-x\` for wide tables. Tones are \`.good\`, \`.warn\`, \`.bad\` and \`.s1\`–\`.s6\`. Tokens include \`--text\`, \`--text-soft\`, \`--text-muted\`, \`--surface\`, \`--surface-subtle\`, \`--line\`, \`--accent\`, \`--success\`, \`--warning\`, \`--danger\`, \`--viz-1\`–\`--viz-6\`, \`--font-sans\` and \`--font-mono\`.
+4. **Use kit classes.** \`.grid\`, \`.stat\` and \`.card\` lay out stats; \`.tag.accent\` marks a recommendation. Use \`.bars\` with \`--max\` and \`--v\`, or \`.chart\` with \`.x\`, \`.y\`, \`.pin\` and optional \`.legend\`. Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual. Set \`--h\` for chart height. Try \`.timeline\` for events and \`.scroll-x\` for wide tables. Tones are \`.good\`, \`.warn\`, \`.bad\` and \`.s1\`–\`.s6\`. Tokens include \`--text\`, \`--text-soft\`, \`--text-muted\`, \`--surface\`, \`--surface-subtle\`, \`--line\`, \`--accent\`, \`--success\`, \`--warning\`, \`--danger\`, \`--viz-1\`–\`--viz-6\`, \`--font-sans\` and \`--font-mono\`.
 
 **Headline fragment:**
 
@@ -134,11 +134,11 @@ version: ${PROJECT_SKILL_VERSION}
 </script>
 \`\`\`
 
-5. **Design for 320 to 816px.** Three stats need \`--min: 96px\`. Use at most eight x labels, label series directly, and aim for 44px tap targets.
+5. **Design for 320 to 816px.** Three stats need \`--min: 96px\`. Use at most eight x labels, direct series labels, and 44px tap targets. Let the page be as tall as its content; avoid \`100vh\`.
 6. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
 7. **Make the first state the answer.** Let taps reveal detail, not the main result.
 8. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units. Pair colour with text or patterns.
-9. **Give Mermaid an \`accTitle\`.** Use a subgraph to highlight a node; node styles aren't supported. In top-level HTML, use \`<pre class="mermaid">…</pre>\`.
+9. **Give Mermaid an \`accTitle\`.** Use \`flowchart TD\` so flows read top-down; wide left-to-right flows are unreadable on a phone. Use a subgraph to highlight a node, not node styles. In top-level HTML, use \`<pre class="mermaid">…</pre>\`.
 10. **Say the takeaway in your reply.** “Search latency doubled after the release” stands alone. Don't repeat every number.
 `;
 

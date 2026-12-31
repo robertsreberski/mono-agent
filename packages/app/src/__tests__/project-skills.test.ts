@@ -83,6 +83,9 @@ describe("managed project skills", () => {
     expect(visuals).toContain("name: mono-agent-visuals");
     expect(visuals).toContain('class="grid"');
     expect(visuals).toContain('class="chart"');
+    expect(visuals).toContain("Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual.");
+    expect(visuals).toContain("Let the page be as tall as its content; avoid `100vh`.");
+    expect(visuals).toContain("Use `flowchart TD` so flows read top-down");
     const manifest = JSON.parse(await readFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "utf8"));
     expect(manifest.skills["mono-agent-visuals"].sha256).toBe(createHash("sha256").update(visuals).digest("hex"));
   });
