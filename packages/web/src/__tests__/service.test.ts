@@ -4548,7 +4548,7 @@ describe("WebService", () => {
     expect(part.contentUrl).toBeDefined();
   });
 
-  it("never stores an SVG reply, which is active content rather than a raster image", async () => {
+  it("keeps an SVG reply as a document, so its durable copy stays a download", async () => {
     const image = replyImage();
     const service = await createService({
       fetchImpl: operatorFetch(imageTurn(image, { mediaType: "image/svg+xml", name: "cover.svg" })),
@@ -4557,10 +4557,18 @@ describe("WebService", () => {
     await service.startTurn(thread.id, { text: "make a cover" });
     await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
     const messageId = service.thread(thread.id).messages.at(-1)!.id;
-    await new Promise((settle) => setTimeout(settle, 30));
+    await waitFor(() => service.store.storedReplyAttachment(messageId, "cover-part") !== undefined);
 
-    expect(service.store.storedReplyAttachment(messageId, "cover-part")).toBeUndefined();
-    expect(await readdir(service.store.paths.uploads)).toEqual([]);
+    // `document`, never `image`: the upload route serves only raster images
+    // inline, so the SVG's own scripts can never run from this stable URL. The
+    // browser fetches these bytes and types them itself.
+    const stored = service.store.storedReplyAttachment(messageId, "cover-part")!;
+    expect(stored.kind).toBe("document");
+    expect(stored.contentType).toBe("image/svg+xml");
+    expect(await readdir(service.store.paths.uploads)).toHaveLength(1);
+    const part = service.thread(thread.id).messages.at(-1)!.parts
+      .find((candidate) => candidate.type === "attachment")!;
+    expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
   });
 
   it("leaves the turn and the capability path intact when the image cannot be fetched", async () => {

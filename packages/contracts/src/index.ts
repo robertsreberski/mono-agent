@@ -96,6 +96,9 @@ export { MAX_AGENT_REPLY_PARTS, parseAgentStreamFrame, serializeAgentStreamFrame
 
 export type { AgentStreamWireFrame } from "./stream-wire.js";
 
+export { REPLY_REFERENCE_FAILURE_CODES, REPLY_REFERENCE_SCHEME, formatReplyReference, parseReplyReference } from "./reply-references.js";
+export type { ReplyReference, ReplyReferenceFailureCode } from "./reply-references.js";
+
 export {
   isAgentReplyPartDeliveryOutcomes,
   sanitizeReplyPartDeliveryOutcomes,

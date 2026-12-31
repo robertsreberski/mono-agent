@@ -52,7 +52,7 @@ try {
   }
   // These are the frontend's existing pure server helpers, not a framework build.
   mkdirSync(join(fixture, "packages/web/src"), { recursive: true });
-  for (const file of ["appearance-contract.ts", "mcp-app-document.ts", "effort-ladder.ts", "message-cost.ts", "cost-wire.ts", "visual-palette.ts"]) {
+  for (const file of ["appearance-contract.ts", "mcp-app-document.ts", "effort-ladder.ts", "message-cost.ts", "cost-wire.ts", "visual-palette.ts", "reply-reference-text.ts"]) {
     cpSync(resolve(source, "../src", file), join(fixture, "packages/web/src", file));
   }
   const operator = join(fixture, "packages/channel-operator/src");
@@ -60,7 +60,7 @@ try {
   cpSync(resolve(source, "../../channel-operator/src/agent-settings.ts"), join(operator, "agent-settings.ts"));
   const contracts = join(fixture, "packages/contracts/src");
   mkdirSync(contracts, { recursive: true });
-  for (const file of ["compaction-progress.ts", "provider-usage.ts", "subagent-presentation.ts", "upkeep-accounting.ts"]) {
+  for (const file of ["compaction-progress.ts", "provider-usage.ts", "reply-references.ts", "subagent-presentation.ts", "upkeep-accounting.ts"]) {
     cpSync(resolve(source, "../../contracts/src", file), join(contracts, file));
   }
   console.log(`[standalone] Fixture: ${fixture}`);

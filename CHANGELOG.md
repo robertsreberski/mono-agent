@@ -8,6 +8,12 @@
   use and stays out of the precache; diagram types already drawn on a device
   then draw offline. Lean mode asks once before the first download, and that
   tap covers later types and renderer updates.
+- Show reply files in place in the web console: `![Title](reply-part:<id>)`
+  in an answer shows that message's picture, SVG or file card where it is
+  written, adjacent pictures as one uncropped row, and a file that could not
+  be published as a quiet note. Pictures gathered below an answer use the
+  same row, so they are no longer cropped. Search, previews, job cards, Copy
+  and PDF export show titles.
 - Let Antigravity search, list and read the running agent’s ordinary web chats,
   including archives, through `mono-agent bridge mcp` with the web console
   running. Chat contents go to the model provider Antigravity uses.

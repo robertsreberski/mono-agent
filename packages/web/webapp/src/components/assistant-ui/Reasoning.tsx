@@ -55,10 +55,12 @@ export const ACTIVITY_DATA_PARTS: ReadonlySet<string> = new Set(
  * Adjacent images the agent published belong in one row rather than stacked down
  * the message, so a set of generated pictures reads as a set.
  *
- * Keyed on the declared media type alone. Whether an image's bytes actually
- * resolve is asynchronous client state that grouping cannot see, so a part whose
- * source never arrives is grouped and then renders its file card; the row gives
- * such a child its own line instead of letting it distort the strip.
+ * Keyed on the declared media type alone (SVG included). Whether an image's
+ * bytes actually resolve is asynchronous client state that grouping cannot see,
+ * so a part whose source never arrives is grouped and then renders its file
+ * card; the row gives such a child its own line instead of letting it distort
+ * the strip. The band renders as `ReplyImageRow`, the same row pictures placed
+ * in the answer use.
  */
 const isGroupableReplyImage = (part: { readonly name: string; readonly data: unknown }): boolean =>
   part.name === "reply-attachment"

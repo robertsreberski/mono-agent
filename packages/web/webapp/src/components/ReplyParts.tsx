@@ -20,9 +20,10 @@ import { recordTransferredBody } from "../data-usage";
 import { isMcpAppProtocolVersion } from "../mcp-app-protocol";
 import type { McpAppPart, McpAppResource, MessagePart } from "../types";
 import { Icon } from "./Icon";
-import { ImageTile } from "./ImageGallery";
+import { ImageTile, PictureSlot } from "./ImageGallery";
 import { useReplyAttachmentAccess } from "./reply-access";
-import { isReplyImage } from "./reply-image";
+import { isReplyImage, isReplySvg } from "./reply-image";
+import { rememberFigureSize } from "../figure-sizes";
 import {
   acquireReplyImageBlob,
   hasReplyImageBlob,
@@ -381,11 +382,60 @@ const STORED_REPLY_IMAGE_PATH = /^\/api\/v1\/uploads\/[^/?#]+\/content$/u;
  * reaches the browser in the same DTO as agent-supplied fields, and only our own
  * upload route may ever be rendered as an image.
  */
-const storedReplyImageUrl = (part: { readonly mediaType: string; readonly storedUrl?: string } | undefined) =>
+const storedReplyFileUrl = (part: { readonly mediaType: string; readonly storedUrl?: string } | undefined) =>
   part !== undefined && isReplyImage(part.mediaType)
     && part.storedUrl !== undefined && STORED_REPLY_IMAGE_PATH.test(part.storedUrl)
     ? part.storedUrl
     : undefined;
+
+/** A raster durable copy, which an `<img>` may point at directly. */
+const storedReplyImageUrl = (part: { readonly mediaType: string; readonly storedUrl?: string } | undefined) =>
+  isReplySvg(part?.mediaType) ? undefined : storedReplyFileUrl(part);
+
+/**
+ * An SVG durable copy. The route serves it as an octet-stream download, so its
+ * bytes are fetched and typed here instead of pointed at.
+ */
+const storedReplySvgUrl = (part: { readonly mediaType: string; readonly storedUrl?: string } | undefined) =>
+  isReplySvg(part?.mediaType) ? storedReplyFileUrl(part) : undefined;
+
+/** Reads `width`/`height`, else the `viewBox`, from an SVG's root element. */
+const svgNaturalSize = (source: string): { readonly width: number; readonly height: number } | undefined => {
+  const root = /<svg\b[^>]*>/iu.exec(source)?.[0];
+  if (root === undefined) return undefined;
+  const attribute = (name: string) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, "iu").exec(root)?.[1];
+  const length = (value: string | undefined) => {
+    const match = value === undefined ? null : /^\s*([\d.]+)\s*(?:px)?\s*$/u.exec(value);
+    const number = match === null ? Number.NaN : Number(match[1]);
+    return Number.isFinite(number) && number > 0 ? number : undefined;
+  };
+  const viewBox = attribute("viewBox")?.trim().split(/[\s,]+/u).map(Number);
+  const boxWidth = viewBox?.length === 4 && viewBox[2]! > 0 ? viewBox[2] : undefined;
+  const boxHeight = viewBox?.length === 4 && viewBox[3]! > 0 ? viewBox[3] : undefined;
+  const width = length(attribute("width"));
+  const height = length(attribute("height"));
+  if (width !== undefined && height !== undefined) return { width, height };
+  return boxWidth !== undefined && boxHeight !== undefined ? { width: boxWidth, height: boxHeight } : undefined;
+};
+
+/** A Blob's text through `FileReader`, which every engine the console runs in has. */
+const blobText = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+  reader.onerror = () => reject(reader.error ?? new Error("The reply image could not be read."));
+  reader.readAsText(blob);
+});
+
+/** The console's own SVG copy, checked against the size the part declared. */
+const storedSvgBytes = async (url: string, signal: AbortSignal, sizeBytes: number): Promise<Blob> => {
+  const response = await fetch(url, { headers: { Accept: "application/octet-stream" }, signal });
+  if (!response.ok) throw new Error("The stored reply image is unavailable.");
+  const blob = await response.blob();
+  if (blob.size !== sizeBytes) {
+    throw new ReplyImageIntegrityError("The stored reply image contradicted its declared length.");
+  }
+  return blob;
+};
 
 /** How far ahead of the viewport a picture starts loading. */
 const REPLY_IMAGE_PRELOAD_MARGIN = "600px";
@@ -488,9 +538,13 @@ function useReplyImage(
   sizeBytes: number | undefined,
   integrityId: string | undefined,
   mintAccess: (() => Promise<string | undefined>) | undefined,
+  /** For SVG: the bytes become a Blob typed `image/svg+xml` here. */
+  svg = false,
+  /** For SVG: the console's own copy, fetched in place of a capability. */
+  storedSource?: string,
 ): {
   readonly state: ReplyImageState;
-  readonly holderRef: RefObject<HTMLDivElement | null>;
+  readonly holderRef: RefObject<HTMLElement | null>;
   /** Whether the bytes have been asked for at all; false only in `tap`. */
   readonly wanted: boolean;
   readonly request: () => void;
@@ -524,7 +578,7 @@ function useReplyImage(
   // a fresh closure every render and must not re-key the fetch.
   const mintRef = useRef(mintAccess);
   mintRef.current = mintAccess;
-  const holderRef = useRef<HTMLDivElement>(null);
+  const holderRef = useRef<HTMLElement>(null);
   const identityRef = useRef(identity);
   identityRef.current = identity;
   /** The access generation whose transient failure is waiting for a newer one. */
@@ -598,11 +652,21 @@ function useReplyImage(
     const current = access.current;
     const declared = current?.identity === identityRef.current ? current.currentUrl : undefined;
     const mint = mintRef.current;
-    if (current === undefined || (declared === undefined && mint === undefined)) {
+    if (storedSource === undefined && (current === undefined || (declared === undefined && mint === undefined))) {
       setState(UNAVAILABLE_REPLY_IMAGE);
       return undefined;
     }
-    const startedGeneration = current.generation;
+    const startedGeneration = current?.generation ?? 0;
+    // What the shared store holds is what `<img>` shows, so an SVG is typed
+    // before it is shared, and its size read from its own markup: an `<img>`
+    // reports a viewBox-only SVG at a default 300 by 150.
+    const shown = async (bytes: Promise<Blob>): Promise<Blob> => {
+      if (!svg) return await bytes;
+      const typed = new Blob([await bytes], { type: "image/svg+xml" });
+      const size = svgNaturalSize(await blobText(typed));
+      if (size !== undefined) rememberFigureSize(integrityId, size);
+      return typed;
+    };
     let cancelled = false;
     let joined: Promise<Blob> | undefined;
     let held = false;
@@ -614,6 +678,22 @@ function useReplyImage(
       // A picture restored from this device has an identity and no key. Asking
       // for a new one is what makes an offline transcript's pictures real
       // pictures rather than dead file cards.
+      if (storedSource !== undefined) {
+        const request = joinReplyImageFetch(key, (signal) => shown(storedSvgBytes(storedSource, signal, sizeBytes)));
+        joined = request;
+        try {
+          const blob = await request;
+          if (cancelled) return;
+          const objectUrl = publishReplyImageBlob(key, blob);
+          held = true;
+          setState({ status: "ready", src: objectUrl });
+        } catch (error) {
+          if (cancelled) return;
+          if (!permanentReplyImageFailure(error)) retryAfterRef.current = startedGeneration;
+          setState(UNAVAILABLE_REPLY_IMAGE);
+        }
+        return;
+      }
       let contentUrl: string | undefined = declared;
       if (contentUrl === undefined) {
         try {
@@ -633,7 +713,7 @@ function useReplyImage(
       const resolvedUrl = contentUrl;
       const request = joinReplyImageFetch(
         key,
-        (signal) => replyImageBytes(resolvedUrl, signal, sizeBytes, integrityId),
+        (signal) => shown(replyImageBytes(resolvedUrl, signal, sizeBytes, integrityId)),
       );
       joined = request;
       try {
@@ -659,7 +739,7 @@ function useReplyImage(
   // The capability is read from `access` when the effect runs, never depended
   // on: a re-minted token is the same picture and must not re-download it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [access, attempt, enabled, wanted, partId, sizeBytes, integrityId]);
+  }, [access, attempt, enabled, wanted, partId, sizeBytes, integrityId, svg, storedSource]);
 
   const request = useCallback(() => {
     askedRef.current = true;
@@ -668,8 +748,13 @@ function useReplyImage(
   return { state, holderRef, wanted, request };
 }
 
-export function ReplyAttachmentPart({ data }: DataMessagePartProps) {
-  const part = parseAttachment(data);
+/**
+ * Everything one reply file needs on screen, wherever it is placed: below the
+ * answer, in place of a reference on a line of its own, or compact inside a
+ * sentence. One hook so the three places buy a picture's bytes, refresh a
+ * capability and start a download in exactly the same way.
+ */
+function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
   const lean = useDataMode() === "lean";
   const refreshAccess = useReplyAttachmentAccess();
   const identity = attachmentIdentity(part);
@@ -756,12 +841,14 @@ export function ReplyAttachmentPart({ data }: DataMessagePartProps) {
     && part !== undefined
     && part.contentUrl === undefined;
   const storedImage = storedReplyImageUrl(part);
+  const storedSvg = storedReplySvgUrl(part);
   // An image with no capability and no way to mint one can never resolve, so it
   // goes straight to its file card rather than waiting on a viewport or a tap
-  // that would change nothing.
+  // that would change nothing. An SVG is always fetched, from its durable copy
+  // when there is one.
   const fetchableImage = storedImage === undefined
     && isReplyImage(part?.mediaType)
-    && (declaredContentUrl !== undefined || canMintAccess);
+    && (storedSvg !== undefined || declaredContentUrl !== undefined || canMintAccess);
   /**
    * Every picture this card could put on screen, however its bytes arrive.
    *
@@ -793,6 +880,8 @@ export function ReplyAttachmentPart({ data }: DataMessagePartProps) {
     part?.sizeBytes,
     part?.integrityId,
     canMintAccess ? mintAccess : undefined,
+    isReplySvg(part?.mediaType),
+    storedSvg,
   );
   /**
    * The identity whose durable copy has been put on screen.
@@ -827,57 +916,7 @@ export function ReplyAttachmentPart({ data }: DataMessagePartProps) {
     recordTransferredBody(part.sizeBytes);
   }, [identity, part, shownStored]);
 
-  if (part === undefined) {
-    return <div className="reply-part-error" role="alert">An attachment reference was invalid.</div>;
-  }
-
-  // A picture is the content, not a file record about a picture: no name, no
-  // media type, no size, no download button. The full image and its download
-  // live one tap away in the lightbox.
-  //
-  // Everything that is not a displayable raster image falls through to the card
-  // below, and does so without a second condition: `imageSource` is undefined
-  // for a document, for `image/svg+xml`, and for an image whose bytes failed
-  // their integrity check or whose access could not be refreshed. If we cannot
-  // show it, the operator still needs the file.
-  if (shownImage !== undefined) {
-    return <ImageTile image={{ key: part.id, src: shownImage, name: part.name }} />;
-  }
-
-  // Lean: the picture is not bought until it is asked for, and the tile says
-  // exactly what asking costs. A real button, so a keyboard and a screen reader
-  // reach it the same way a thumb does.
-  if (displayableImage && gatedByTap) {
-    return (
-      <button
-        type="button"
-        className="image-tile is-tappable"
-        aria-label={`Load ${part.name}, ${formatBytes(part.sizeBytes)}`}
-        onClick={requestImage}
-      >
-        <span className="image-tile-load" aria-hidden="true">Load</span>
-        <span className="image-tile-size" aria-hidden="true">{formatBytes(part.sizeBytes)}</span>
-      </button>
-    );
-  }
-
-  // A picture still on its way holds its own place in the strip. It is also the
-  // element the viewport gate watches, so it must exist before the bytes do —
-  // and it must be reachable, because a placeholder hidden from assistive tech
-  // is a picture a screen reader can never scroll to and therefore never load.
-  if (fetchableImage && replyImage.status === "pending") {
-    return (
-      <div
-        ref={holderRef}
-        className="image-tile is-loading"
-        role="img"
-        aria-busy="true"
-        aria-label={`Loading ${part.name}`}
-      />
-    );
-  }
-
-  const contentUrl = accessRef.current?.identity === identity ? accessRef.current.currentUrl : undefined;
+  const contentUrl = part === undefined ? undefined : accessRef.current?.identity === identity ? accessRef.current.currentUrl : undefined;
   const downloadState = downloadFeedback?.identity === identity ? downloadFeedback.state : "idle";
   // A part restored from this device holds no capability and is still perfectly
   // reachable: the console can mint one. "Unavailable" is reserved for a file
@@ -889,110 +928,250 @@ export function ReplyAttachmentPart({ data }: DataMessagePartProps) {
         : "This file is no longer available.")
     : downloadFeedback?.identity === identity ? downloadFeedback.status : "";
 
+
+  const startDownload = () => {
+    if (part === undefined) return;
+    if (activeDownloadRef.current?.identity === identity) return;
+    const access = accessRef.current;
+    if (access?.identity !== identity) return;
+    if (access.currentUrl === undefined && !canMintAccess) return;
+    const declaredUrl = access.currentUrl;
+    const accessGeneration = access.generation;
+    const controller = new AbortController();
+    activeDownloadRef.current = { identity, controller };
+    setDownloadFeedback({ identity, state: "refreshing", status: "Refreshing download access…" });
+    const isActive = (): boolean => mountedRef.current
+      && !controller.signal.aborted
+      && identityRef.current === identity
+      && activeDownloadRef.current?.controller === controller;
+    void (async () => {
+      try {
+        // No key held: ask for one before deciding anything about the
+        // file. A refusal is reported as the refusal it was.
+        const requestUrl = declaredUrl ?? await mintAccess();
+        if (!isActive()) return;
+        if (requestUrl === undefined) {
+          throw new ApiError("The reply part is unavailable.", 404, "reply_part_not_found");
+        }
+        const response = await api.replyAttachmentContent(
+          requestUrl,
+          controller.signal,
+          (refreshed) => {
+            if (!isActive() || !sameAttachmentIdentity(part, refreshed) || refreshed.contentUrl === undefined) {
+              return;
+            }
+            try {
+              const nextContentUrl = sameOriginReplyUrl(refreshed.contentUrl);
+              const currentAccess = accessRef.current;
+              if (currentAccess?.identity === identity && currentAccess.generation === accessGeneration) {
+                accessRef.current = { ...currentAccess, currentUrl: nextContentUrl };
+              }
+            } catch {
+              // The current retry still fails closed inside the API;
+              // never retain an off-origin companion capability.
+            }
+          },
+        );
+        if (!isActive()) return;
+        const declaredLength = response.headers.get("content-length");
+        if (
+          (declaredLength !== null && Number(declaredLength) !== part.sizeBytes)
+          || response.headers.get("x-mono-agent-integrity-id") !== part.integrityId
+        ) {
+          throw new AttachmentIntegrityError();
+        }
+        const blob = await response.blob();
+        // The estimate for a download, which never reaches the shared
+        // image store and so is never counted there. A no-op wherever
+        // resource timing is measuring this fetch already -- which is
+        // every browser that has it, including in production.
+        recordTransferredBody(blob.size);
+        if (!isActive()) return;
+        if (blob.size !== part.sizeBytes) {
+          if (declaredLength === null && blob.size < part.sizeBytes) {
+            throw new AttachmentIncompleteTransferError();
+          }
+          throw new AttachmentIntegrityError();
+        }
+        startReplyAttachmentDownload(blob, part.name);
+        if (!isActive()) return;
+        setDownloadFeedback({
+          identity,
+          state: "started",
+          status: "Download started with refreshed access.",
+        });
+      } catch (error: unknown) {
+        if (!isActive()) return;
+        const failure = attachmentDownloadFailure(error);
+        setDownloadFeedback({ identity, ...failure });
+      } finally {
+        if (activeDownloadRef.current?.controller === controller) {
+          activeDownloadRef.current = null;
+        }
+      }
+    })();
+  };
+
+  return {
+    identity,
+    shownImage,
+    displayableImage,
+    gatedByTap,
+    requestImage,
+    imagePending: fetchableImage && replyImage.status === "pending",
+    holderRef,
+    unavailable,
+    downloadState,
+    downloadStatus,
+    startDownload,
+  };
+}
+
+/** Where a reply file is drawn: a block of its own, or compact inside a sentence or a cell. */
+type ReplyAttachmentLayout = "block" | "compact";
+
+export function ReplyAttachmentPart({ data }: DataMessagePartProps) {
+  return <ReplyAttachment part={parseAttachment(data)} />;
+}
+
+/** Parse one stored attachment part, as carried in message metadata. */
+export const replyAttachmentFrom = parseAttachment;
+
+/**
+ * One reply file. Below the answer it has no title of its own; in place of a
+ * reference it carries the title the agent wrote, and a file card names the
+ * file beneath it.
+ */
+export function ReplyAttachment({
+  part,
+  title,
+  layout = "block",
+}: {
+  readonly part: ReplyAttachmentPart | undefined;
+  readonly title?: string;
+  readonly layout?: ReplyAttachmentLayout;
+}) {
+  const file = useReplyAttachment(part);
+
+  if (part === undefined) {
+    return layout === "compact"
+      ? <span className="reply-chip is-quiet">{title ?? "Attachment"}</span>
+      : <div className="reply-part-error" role="alert">An attachment reference was invalid.</div>;
+  }
+  const label = title?.trim() || part.name;
+  const compact = layout === "compact";
+
+  // A picture is the content, not a file record about a picture: no name, no
+  // media type, no size, no download button. The full image and its download
+  // live one tap away in the lightbox.
+  //
+  // Everything that is not a displayable image falls through to the card
+  // below, and does so without a second condition: `imageSource` is undefined
+  // for a document and for an image whose bytes failed their integrity check or
+  // whose access could not be refreshed. If we cannot show it, the operator
+  // still needs the file.
+  if (file.shownImage !== undefined) {
+    return (
+      <ImageTile
+        image={{ key: part.id, src: file.shownImage, name: label, fileName: part.name }}
+        sizeKey={part.integrityId}
+        compact={compact}
+      />
+    );
+  }
+
+  // Lean: the picture is not bought until it is asked for, and the tile says
+  // exactly what asking costs. A real button, so a keyboard and a screen reader
+  // reach it the same way a thumb does.
+  if (file.displayableImage && file.gatedByTap) {
+    return (
+      <PictureSlot sizeKey={part.integrityId} compact={compact}>
+        {(box) => (
+          <button
+            type="button"
+            className={`image-tile is-tappable${box.className}`}
+            style={box.style}
+            aria-label={`Load ${label}, ${formatBytes(part.sizeBytes)}`}
+            onClick={file.requestImage}
+          >
+            <span className="image-tile-load" aria-hidden="true">Load</span>
+            {!compact && <span className="image-tile-size" aria-hidden="true">{formatBytes(part.sizeBytes)}</span>}
+          </button>
+        )}
+      </PictureSlot>
+    );
+  }
+
+  // A picture still on its way holds its own place. It is also the element the
+  // viewport gate watches, so it must exist before the bytes do — and it must
+  // be reachable, because a placeholder hidden from assistive tech is a picture
+  // a screen reader can never scroll to and therefore never load.
+  if (file.imagePending) {
+    return (
+      <PictureSlot sizeKey={part.integrityId} compact={compact}>
+        {(box) => compact
+          ? <span
+              ref={file.holderRef as RefObject<HTMLSpanElement | null>}
+              className={`image-tile is-loading${box.className}`}
+              style={box.style}
+              role="img"
+              aria-busy="true"
+              aria-label={`Loading ${label}`}
+            />
+          : <div
+              ref={file.holderRef as RefObject<HTMLDivElement | null>}
+              className={`image-tile is-loading${box.className}`}
+              style={box.style}
+              role="img"
+              aria-busy="true"
+              aria-label={`Loading ${label}`}
+            />}
+      </PictureSlot>
+    );
+  }
+
+  if (compact) {
+    // Phrasing content only, so it is valid inside a sentence and a table cell.
+    return file.unavailable
+      ? <span className="reply-chip is-quiet" title={file.downloadStatus}>
+          <Icon name="file" size={13} /><span>{label}</span>
+        </span>
+      : <button
+          type="button"
+          className="reply-chip"
+          disabled={file.downloadState === "refreshing"}
+          title={file.downloadStatus || `Download ${part.name}`}
+          onClick={file.startDownload}
+        >
+          <Icon name="file" size={13} /><span>{label}</span>
+          <span className="sr-only">, download {part.name}</span>
+        </button>;
+  }
+
   return (
     <section className="reply-attachment" aria-label={`File attachment: ${part.name}`}>
       <span className="reply-part-icon"><Icon name="file" size={16} /></span>
       <span className="reply-part-copy">
-        <strong>{part.name}</strong>
-        <span>{part.mediaType} · {formatBytes(part.sizeBytes)}</span>
+        <strong>{label}</strong>
+        <span>{title?.trim() ? `${part.name} · ` : ""}{part.mediaType} · {formatBytes(part.sizeBytes)}</span>
       </span>
-      {!unavailable && (
-          <button
-            type="button"
-            className="reply-part-action"
-            disabled={downloadState === "refreshing"}
-            onClick={() => {
-              if (activeDownloadRef.current?.identity === identity) return;
-              const access = accessRef.current;
-              if (access?.identity !== identity) return;
-              if (access.currentUrl === undefined && !canMintAccess) return;
-              const declaredUrl = access.currentUrl;
-              const accessGeneration = access.generation;
-              const controller = new AbortController();
-              activeDownloadRef.current = { identity, controller };
-              setDownloadFeedback({ identity, state: "refreshing", status: "Refreshing download access…" });
-              const isActive = (): boolean => mountedRef.current
-                && !controller.signal.aborted
-                && identityRef.current === identity
-                && activeDownloadRef.current?.controller === controller;
-              void (async () => {
-                try {
-                  // No key held: ask for one before deciding anything about the
-                  // file. A refusal is reported as the refusal it was.
-                  const requestUrl = declaredUrl ?? await mintAccess();
-                  if (!isActive()) return;
-                  if (requestUrl === undefined) {
-                    throw new ApiError("The reply part is unavailable.", 404, "reply_part_not_found");
-                  }
-                  const response = await api.replyAttachmentContent(
-                    requestUrl,
-                    controller.signal,
-                    (refreshed) => {
-                      if (!isActive() || !sameAttachmentIdentity(part, refreshed) || refreshed.contentUrl === undefined) {
-                        return;
-                      }
-                      try {
-                        const nextContentUrl = sameOriginReplyUrl(refreshed.contentUrl);
-                        const currentAccess = accessRef.current;
-                        if (currentAccess?.identity === identity && currentAccess.generation === accessGeneration) {
-                          accessRef.current = { ...currentAccess, currentUrl: nextContentUrl };
-                        }
-                      } catch {
-                        // The current retry still fails closed inside the API;
-                        // never retain an off-origin companion capability.
-                      }
-                    },
-                  );
-                  if (!isActive()) return;
-                  const declaredLength = response.headers.get("content-length");
-                  if (
-                    (declaredLength !== null && Number(declaredLength) !== part.sizeBytes)
-                    || response.headers.get("x-mono-agent-integrity-id") !== part.integrityId
-                  ) {
-                    throw new AttachmentIntegrityError();
-                  }
-                  const blob = await response.blob();
-                  // The estimate for a download, which never reaches the shared
-                  // image store and so is never counted there. A no-op wherever
-                  // resource timing is measuring this fetch already -- which is
-                  // every browser that has it, including in production.
-                  recordTransferredBody(blob.size);
-                  if (!isActive()) return;
-                  if (blob.size !== part.sizeBytes) {
-                    if (declaredLength === null && blob.size < part.sizeBytes) {
-                      throw new AttachmentIncompleteTransferError();
-                    }
-                    throw new AttachmentIntegrityError();
-                  }
-                  startReplyAttachmentDownload(blob, part.name);
-                  if (!isActive()) return;
-                  setDownloadFeedback({
-                    identity,
-                    state: "started",
-                    status: "Download started with refreshed access.",
-                  });
-                } catch (error: unknown) {
-                  if (!isActive()) return;
-                  const failure = attachmentDownloadFailure(error);
-                  setDownloadFeedback({ identity, ...failure });
-                } finally {
-                  if (activeDownloadRef.current?.controller === controller) {
-                    activeDownloadRef.current = null;
-                  }
-                }
-              })();
-            }}
-          >
-            {downloadState === "expired" ? "Refresh access" : downloadState === "error" ? "Try again" : "Download"}
-            <span className="sr-only"> {part.name}</span>
-          </button>
-        )}
+      {!file.unavailable && (
+        <button
+          type="button"
+          className="reply-part-action"
+          disabled={file.downloadState === "refreshing"}
+          onClick={file.startDownload}
+        >
+          {file.downloadState === "expired" ? "Refresh access" : file.downloadState === "error" ? "Try again" : "Download"}
+          <span className="sr-only"> {part.name}</span>
+        </button>
+      )}
       <span
-        className={`reply-part-status${unavailable ? " is-unavailable" : ""}`}
+        className={`reply-part-status${file.unavailable ? " is-unavailable" : ""}`}
         role="status"
         aria-live="polite"
         aria-atomic="true"
-      >{downloadStatus}</span>
+      >{file.downloadStatus}</span>
     </section>
   );
 }

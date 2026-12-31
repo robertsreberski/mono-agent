@@ -3,8 +3,16 @@ import type { ComponentProps } from "react";
 import remarkGfm from "remark-gfm";
 import { remarkConversationReferences } from "../conversation-references";
 import { remarkAsWritten } from "../markdown-as-written";
+import {
+  blockReferences,
+  REPLY_BLOCK_PROPERTY,
+  REPLY_CHIP_PROPERTY,
+  REPLY_CHIP_TITLE_PROPERTY,
+  remarkReplyReferences,
+} from "../reply-parts-inline";
 import { ConversationReferenceChip } from "./ConversationReference";
 import { MarkdownPre } from "./ReplyDiagram";
+import { InlineReplyBlock, InlineReplyChip } from "./InlineReplyPart";
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
 
@@ -46,15 +54,26 @@ function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { r
 // primitive memoizes its component map on `components`, and react-markdown
 // rebuilds its processor from `remarkPlugins`.
 const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences];
+// A message's own text also places its reply files in the answer.
+const MESSAGE_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences, remarkReplyReferences];
 // No reference chips: a chip would put a looked-up title where an ID was written.
 const AS_WRITTEN_REMARK_PLUGINS = [remarkGfm, remarkAsWritten];
 const MARKDOWN_COMPONENTS: MarkdownComponents = {
   a: MarkdownLink,
   table: MarkdownTable,
   pre: MarkdownPre,
+  div: ({ node, ...props }) => {
+    const raw = node?.properties[REPLY_BLOCK_PROPERTY];
+    return raw === undefined ? <div {...props} /> : <InlineReplyBlock references={blockReferences(raw)} />;
+  },
   span: ({ node, ...props }) => {
     const raw = node?.properties.dataConversationReference;
-    return typeof raw === "string" ? <ConversationReferenceChip raw={raw} /> : <span {...props} />;
+    if (typeof raw === "string") return <ConversationReferenceChip raw={raw} />;
+    const destination = node?.properties[REPLY_CHIP_PROPERTY];
+    const title = node?.properties[REPLY_CHIP_TITLE_PROPERTY];
+    return typeof destination === "string"
+      ? <InlineReplyChip reference={{ destination, title: typeof title === "string" ? title : "" }} />
+      : <span {...props} />;
   },
 };
 
@@ -62,10 +81,13 @@ const MARKDOWN_COMPONENTS: MarkdownComponents = {
  * `asWritten`: for text the owner reads before approving it. Every word that
  * was written stays on screen, nothing is fetched and nothing is looked up;
  * see {@link remarkAsWritten}.
+ *
+ * `replyFiles`: for a message's own text. `![Title](reply-part:<id>)` shows
+ * that message's file in place; see {@link remarkReplyReferences}.
  */
-export function MessageMarkdown({ className = "markdown", asWritten = false, ...props }: Omit<
+export function MessageMarkdown({ className = "markdown", asWritten = false, replyFiles = false, ...props }: Omit<
   ComponentProps<typeof MarkdownTextPrimitive>, "components" | "remarkPlugins"
-> & { readonly asWritten?: boolean }) {
+> & { readonly asWritten?: boolean; readonly replyFiles?: boolean }) {
   return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS}
-    remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />;
+    remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : replyFiles ? MESSAGE_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />;
 }

@@ -345,22 +345,66 @@ describe("assistant reply files", () => {
     expect(screen.getByRole("button", { name: "View cover.png" })).toBeVisible();
   });
 
-  it("never inlines an SVG reply, which is active content rather than a raster image", () => {
+  it("shows an SVG reply through a Blob it typed itself, from the durable copy, never pointing at the route", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180"/></svg>';
     const value = {
       type: "attachment",
       id: "cover-part",
       artifactId: "artifact-cover",
       name: "diagram.svg",
       mediaType: "image/svg+xml",
-      sizeBytes: 2_048,
-      integrityId: "sha256:abc",
+      sizeBytes: new TextEncoder().encode(svg).byteLength,
+      integrityId: "sha256:svg-durable",
       storedUrl: "/api/v1/uploads/reply%3Amsg%3Acover-part/content",
       contentUrl: "/api/v1/threads/t/messages/m/reply-attachments/cover-part/content?expires=1234567890&token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     } as const;
-    render(attachment(value));
+    // The route answers an octet-stream download, as the server keeps doing.
+    const fetchStored = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(svg, {
+      headers: { "content-type": "application/octet-stream" },
+    }));
+    const capability = vi.spyOn(api, "replyAttachmentContent");
+    const createObjectUrl = vi.fn((_blob: Blob) => "blob:reply-svg");
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectUrl });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    const view = render(attachment(value));
 
-    expect(screen.getByRole("region", { name: "File attachment: diagram.svg" })).toBeVisible();
-    expect(document.querySelector("img, object, embed, iframe")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("img", { name: "diagram.svg" })).toHaveAttribute("src", "blob:reply-svg"));
+    expect(fetchStored).toHaveBeenCalledWith(value.storedUrl, expect.anything());
+    expect(capability).not.toHaveBeenCalled();
+    expect(createObjectUrl.mock.calls[0]![0].type).toBe("image/svg+xml");
+    // Laid out from its own viewBox, which an <img> would report as 300 by 150.
+    expect(screen.getByRole("button", { name: "View diagram.svg" }).style.getPropertyValue("--ratio")).toBe(String(320 / 180));
+    expect(document.querySelector(`img[src="${value.storedUrl}"], object, embed, iframe`)).toBeNull();
+    view.unmount();
+  });
+
+  it("types SVG bytes from the capability path when there is no durable copy", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>';
+    const value = {
+      type: "attachment",
+      id: "cover-part",
+      artifactId: "artifact-cover",
+      name: "diagram.svg",
+      mediaType: "image/svg+xml",
+      sizeBytes: new TextEncoder().encode(svg).byteLength,
+      integrityId: "sha256:svg-capability",
+      contentUrl: "/api/v1/threads/t/messages/m/reply-attachments/cover-part/content?expires=1234567890&token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    } as const;
+    vi.spyOn(api, "replyAttachmentContent").mockResolvedValue(new Response(svg, {
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-length": String(value.sizeBytes),
+        "x-mono-agent-integrity-id": value.integrityId,
+      },
+    }));
+    const createObjectUrl = vi.fn((_blob: Blob) => "blob:reply-svg");
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectUrl });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    const view = render(attachment(value));
+
+    await waitFor(() => expect(screen.getByRole("img", { name: "diagram.svg" })).toHaveAttribute("src", "blob:reply-svg"));
+    expect(createObjectUrl.mock.calls[0]![0].type).toBe("image/svg+xml");
+    view.unmount();
   });
 
   it("refuses an off-origin durable copy and falls back to the capability path", async () => {
