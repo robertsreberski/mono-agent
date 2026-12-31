@@ -63,7 +63,7 @@ describe("hideUnfinishedReference", () => {
 describe("referenceKind", () => {
   it("names references and local paths, and leaves everything else alone", () => {
     expect(referenceKind(`reply-part:${ID}`)).toBe("reply");
-    for (const local of ["tmp/a.png", "./a.png", "/Users/someone/a.png", "a b.png"]) expect(referenceKind(local)).toBe("local");
+    for (const local of ["tmp/a.png", "./a.png", "/srv/files/a.png", "a b.png"]) expect(referenceKind(local)).toBe("local");
     for (const other of ["https://example.test/a.png", "data:image/png;base64,AA", "//example.test/a.png", "#top", "/api/v1/uploads/x/content", ""]) {
       expect(referenceKind(other)).toBeUndefined();
     }
