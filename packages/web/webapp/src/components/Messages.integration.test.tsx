@@ -497,7 +497,7 @@ describe("AssistantMessage grouped parts", () => {
       ...userMessage,
       attachments: [
         upload("one", "first.png", "image", "image/png"),
-        upload("two", "brief.pdf", "document", "application/pdf"),
+        upload("two", "brief.md", "document", "text/markdown"),
       ],
     }} />);
 
@@ -505,7 +505,7 @@ describe("AssistantMessage grouped parts", () => {
     expect(image).toHaveAttribute("src", "/api/v1/uploads/one/content");
     // An image is the content, so it must not also appear as a filed chip.
     expect(document.querySelectorAll(".attachment-chip")).toHaveLength(1);
-    expect(screen.getByText("brief.pdf")).toBeVisible();
+    expect(screen.getByText("brief.md")).toBeVisible();
     expect(document.querySelector(".attachment-chip img")).toBeNull();
   });
 

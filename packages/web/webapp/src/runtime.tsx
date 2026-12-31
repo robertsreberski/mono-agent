@@ -501,6 +501,10 @@ export const convertWebMessage = (
           ? { branchOrigin: content[0].data } : {}),
         ...(usage?.upkeep ? { upkeepUsage: sumThreadUsage([usage]) } : {}),
         ...(Object.keys(replyParts).length === 0 ? {} : { replyParts }),
+        // A sent PDF's card names its size before a byte of it is fetched.
+        ...(message.role === "user" && message.attachments.length > 0
+          ? { attachmentSizes: Object.fromEntries(message.attachments.map((attachment) => [attachment.id, attachment.sizeBytes])) }
+          : {}),
         turnId: message.turnId,
         threadId: message.threadId,
         updatedAt: message.updatedAt,

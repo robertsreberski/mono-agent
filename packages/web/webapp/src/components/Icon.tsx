@@ -48,7 +48,9 @@ export type IconName =
   | "tag"
   | "terminal"
   | "trash"
-  | "threads";
+  | "threads"
+  | "zoom-in"
+  | "zoom-out";
 
 const paths: Record<IconName, React.ReactNode> = {
   branch: <><circle cx="6" cy="5" r="2.5" /><circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" /><path d="M6 7.5v9M18 7.5c0 8-12 2-12 9" /></>,
@@ -191,6 +193,18 @@ const paths: Record<IconName, React.ReactNode> = {
     <>
       <path d="M5 5h14v10H9l-4 4z" />
       <path d="M8 9h8M8 12h5" />
+    </>
+  ),
+  "zoom-in": (
+    <>
+      <circle cx="11" cy="11" r="6" />
+      <path d="m16 16 4 4M8.5 11h5M11 8.5v5" />
+    </>
+  ),
+  "zoom-out": (
+    <>
+      <circle cx="11" cy="11" r="6" />
+      <path d="m16 16 4 4M8.5 11h5" />
     </>
   ),
 };

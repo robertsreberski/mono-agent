@@ -22,7 +22,8 @@ import type { McpAppPart, McpAppResource, MessagePart } from "../types";
 import { Icon } from "./Icon";
 import { ImageTile, PictureSlot } from "./ImageGallery";
 import { useReplyAttachmentAccess } from "./reply-access";
-import { isReplyImage, isReplySvg, isReplyVisual } from "./reply-image";
+import { isReplyImage, isReplyPdf, isReplySvg, isReplyVisual } from "./reply-image";
+import { ReplyPdf } from "./ReplyPdf";
 import { rememberFigureSize } from "../figure-sizes";
 import {
   acquireReplyImageBlob,
@@ -1031,15 +1032,28 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
 
   const storedVisual = storedReplyVisualUrl(part);
 
-  /** An HTML visual's own text, for View source: the durable copy first, else a capability. */
-  const readSource = async (signal: AbortSignal): Promise<string> => {
+  /**
+   * The file's bytes, checked against what the part declares: the console's
+   * durable copy first, which works while the agent is stopped, then the
+   * authorized read through the agent, as a download does.
+   */
+  const readBytes = async (signal: AbortSignal): Promise<Blob> => {
     if (part === undefined) throw new Error("The reply file is unavailable.");
-    if (storedVisual !== undefined) return await blobText(await storedReplyBytes(storedVisual, signal, part.sizeBytes));
+    if (storedCopy !== undefined) {
+      try {
+        return await storedReplyBytes(storedCopy, signal, part.sizeBytes);
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
     const declared = accessRef.current?.identity === identity ? accessRef.current.currentUrl : undefined;
     const url = declared ?? await mintAccess();
     if (url === undefined) throw new Error("The reply file is unavailable.");
-    return await blobText(await replyImageBytes(url, signal, part.sizeBytes, part.integrityId));
+    return await replyImageBytes(url, signal, part.sizeBytes, part.integrityId);
   };
+
+  /** An HTML visual's own text, for View source. */
+  const readSource = async (signal: AbortSignal): Promise<string> => await blobText(await readBytes(signal));
 
   /**
    * Download: the console's durable copy first, which works while the agent is
@@ -1088,6 +1102,9 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
       readSource,
       download: startDownload,
     },
+    /** The file's bytes, for a PDF drawn in the console. */
+    readBytes,
+    lean,
     gatedByTap,
     requestImage,
     imagePending: fetchableImage && replyImage.status === "pending",
@@ -1112,7 +1129,7 @@ export const replyAttachmentFrom = parseAttachment;
 /**
  * One reply file. Below the answer it has no title of its own; in place of a
  * reference it carries the title the agent wrote, and a file card names the
- * file beneath it.
+ * file beneath it. A PDF shows its first page and opens in the console.
  */
 export function ReplyAttachment({
   part,
@@ -1122,6 +1139,20 @@ export function ReplyAttachment({
   readonly part: ReplyAttachmentPart | undefined;
   readonly title?: string;
   readonly layout?: ReplyAttachmentLayout;
+}) {
+  return part !== undefined && isReplyPdf(part.mediaType)
+    ? <ReplyPdf part={part} {...(title === undefined ? {} : { title })} layout={layout} />
+    : <ReplyFile part={part} {...(title === undefined ? {} : { title })} layout={layout} />;
+}
+
+function ReplyFile({
+  part,
+  title,
+  layout,
+}: {
+  readonly part: ReplyAttachmentPart | undefined;
+  readonly title?: string;
+  readonly layout: ReplyAttachmentLayout;
 }) {
   const file = useReplyAttachment(part);
 
@@ -1220,6 +1251,23 @@ export function ReplyAttachment({
         </button>;
   }
 
+  return <FileCard part={part} file={file} {...(title === undefined ? {} : { title })} />;
+}
+
+/** What one reply file can do, as `useReplyAttachment` returns it. */
+export type ReplyFileAccess = ReturnType<typeof useReplyAttachment>;
+
+/** The file card: name, type and size, and Download. Also what a PDF falls back to. */
+export function FileCard({
+  part,
+  title,
+  file,
+}: {
+  readonly part: ReplyAttachmentPart;
+  readonly title?: string;
+  readonly file: ReplyFileAccess;
+}) {
+  const label = title?.trim() || part.name;
   return (
     <section className="reply-attachment" aria-label={`File attachment: ${part.name}`}>
       <span className="reply-part-icon"><Icon name="file" size={16} /></span>
@@ -1234,7 +1282,7 @@ export function ReplyAttachment({
           disabled={file.downloadState === "refreshing"}
           onClick={file.startDownload}
         >
-          {file.downloadState === "expired" ? "Refresh access" : file.downloadState === "error" ? "Try again" : "Download"}
+          {downloadLabel(file.downloadState)}
           <span className="sr-only"> {part.name}</span>
         </button>
       )}
@@ -1247,6 +1295,10 @@ export function ReplyAttachment({
     </section>
   );
 }
+
+/** The Download button's words, which say what pressing it again will do. */
+export const downloadLabel = (state: AttachmentDownloadState): string =>
+  state === "expired" ? "Refresh access" : state === "error" ? "Try again" : "Download";
 
 export function ReplyFailurePart({ data }: DataMessagePartProps) {
   const part = parseFailure(data);

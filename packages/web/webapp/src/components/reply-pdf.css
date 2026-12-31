@@ -1,0 +1,78 @@
+/* A PDF in a reply or sent by a person: page 1 in its own proportions beside
+   the title, the file name, "PDF · 12 pages · 7 KB", Open and Download. */
+.pdf-slot { min-width: 0; }
+.pdf-card { width: min(100%, 560px); display: flex; gap: 16px; margin: 12px 0; padding: 12px; color: var(--text-soft); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.reply-block > .pdf-slot > .pdf-card { margin: 0; }
+.pdf-card-page { position: relative; width: 132px; flex: none; align-self: flex-start; overflow: hidden; padding: 0; background: #fff; border: 1px solid var(--line-strong); border-radius: 7px; cursor: zoom-in; }
+.pdf-card-page > img { width: 100%; height: 100%; display: block; }
+.pdf-card-page.is-loading { background: var(--surface-subtle); border-color: var(--line); cursor: default; animation: pulse 1.8s ease-in-out infinite; }
+/* Lean: nothing is fetched until this is pressed, and it says what that costs. */
+.pdf-card-page.is-tap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--accent); background: var(--surface-subtle); cursor: pointer; font: inherit; font-size: 12px; font-weight: 650; }
+.pdf-card-page.is-tap:hover { background: var(--surface-hover); }
+.pdf-card-page.is-tap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pdf-card-page-size { color: var(--text-muted); font-weight: 400; }
+.pdf-card-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 3px; padding-top: 4px; }
+.pdf-card-title { color: var(--text); font-size: 15px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
+.pdf-card-name, .pdf-card-meta { overflow: hidden; color: var(--text-muted); font-size: 12px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 14px; }
+.pdf-card-button { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 0 14px; color: var(--text); background: transparent; border: 1px solid var(--line-strong); border-radius: 9px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 650; text-decoration: none; }
+.pdf-card-button:hover { background: var(--surface-hover); }
+.pdf-card-button.is-primary { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); }
+.pdf-card-button.is-primary:hover { color: var(--on-accent); background: var(--accent-strong); }
+.pdf-card-button:disabled { opacity: 0.58; cursor: wait; }
+.pdf-card-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pdf-card-status { margin: 4px 0 0; }
+.pdf-card-status:empty { display: none; }
+
+/* Sent by a person: at the end of their message, like the chips beside it. */
+.message-attachments > .pdf-slot { flex: 0 1 auto; width: min(100%, 460px); }
+.message-attachments .pdf-card { width: 100%; margin: 0; text-align: start; }
+
+@media (hover: none), (pointer: coarse) {
+  .pdf-card-button { min-height: 44px; }
+}
+@media (max-width: 560px) {
+  .pdf-card { gap: 12px; padding: 10px; }
+  .pdf-card-page { width: 104px; }
+  .pdf-card-title { font-size: 14px; }
+}
+
+/* The reader: the visual dialog's sheet at its full height, the pages on a
+   quiet backdrop, each fitted to the width. */
+.visual-dialog.is-reader { height: calc(100dvh - 48px); }
+.pdf-reader-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.pdf-reader-position { padding: 0 8px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pdf-reader-actions a.icon-button { display: inline-grid; place-items: center; color: inherit; }
+.visual-dialog-body.pdf-reader-body { position: relative; padding: 16px; overflow: auto; background: var(--surface-subtle); outline: 0; }
+.pdf-reader-body:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.pdf-pages { width: max-content; min-width: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.pdf-page { position: relative; flex: none; overflow: hidden; background: #fff; box-shadow: 0 0 0 1px var(--line), var(--shadow-sm); --scale-round-x: 1px; --scale-round-y: 1px; }
+.pdf-page > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pdf-reader-failed { margin: 0; }
+.pdf-reader-download { flex: none; margin-left: auto; min-height: 27px; display: inline-flex; align-items: center; padding: 0 9px; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: 7px; cursor: pointer; font: inherit; font-size: 11px; font-weight: 650; text-decoration: none; }
+.pdf-reader-download:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (max-width: 560px) {
+  .visual-dialog.is-reader { height: 100dvh; }
+  .visual-dialog-body.pdf-reader-body { padding: 8px; }
+  .pdf-pages { gap: 8px; }
+}
+@media (hover: none), (pointer: coarse) {
+  .pdf-reader-download { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pdf-card-page.is-loading { animation: none; }
+}
+@media (forced-colors: active) {
+  .pdf-card, .pdf-card-page { border: 1px solid CanvasText; }
+}
+
+/* pdf.js's text layer, from its own viewer stylesheet (Apache-2.0): invisible
+   text laid over each drawn page, for selection and screen readers. */
+.textLayer { position: absolute; inset: 0; z-index: 0; overflow: clip; opacity: 1; color-scheme: only light; text-align: initial; line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; -webkit-text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.textLayer :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; -webkit-user-select: text; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { cursor: default; user-select: none; -webkit-user-select: none; }
+.textLayer ::selection { color: transparent; background: color-mix(in srgb, AccentColor, transparent 50%); }
+.textLayer br::selection { background: transparent; }

@@ -13,6 +13,8 @@ import { isAudioAttachment, presentTranscripts, type TranscriptPresentation } fr
 import { VoiceNote } from "./VoiceNote";
 import { type GalleryImage, ImageGrid } from "./ImageGallery";
 import { Icon } from "./Icon";
+import { isReplyPdf } from "./reply-image";
+import { PdfCard } from "./ReplyPdf";
 
 const announce = (message: string) => {
   window.dispatchEvent(
@@ -120,7 +122,42 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
       )}
     </AttachmentPrimitive.Root>
   );
+  // A sent PDF shows its first page and opens in the console; the chip is
+  // what it falls back to.
+  if (isMessageAttachment && href && isReplyPdf(contentType)) {
+    return <SentPdf id={id} name={name} href={href} fallback={chip} />;
+  }
   return chip;
+}
+
+function SentPdf({ id, name, href, fallback }: {
+  readonly id: string;
+  readonly name: string;
+  readonly href: string;
+  readonly fallback: ReactNode;
+}) {
+  const sizes = useAuiState((state) => (state.message.metadata.custom as { attachmentSizes?: Readonly<Record<string, unknown>> } | undefined)?.attachmentSizes);
+  const declared = sizes?.[id];
+  const sizeBytes = typeof declared === "number" && Number.isSafeInteger(declared) ? declared : undefined;
+  return (
+    <PdfCard
+      source={{
+        key: `upload ${id}`,
+        title: name,
+        name,
+        sizeBytes,
+        read: async (signal) => {
+          const response = await fetch(href, { signal });
+          if (!response.ok) throw new Error("The sent file is unavailable.");
+          const blob = await response.blob();
+          if (sizeBytes !== undefined && blob.size !== sizeBytes) throw new Error("The sent file contradicted its size.");
+          return blob;
+        },
+      }}
+      download={{ kind: "link", href }}
+      fallback={fallback}
+    />
+  );
 }
 
 export function ComposerAttachments({ children }: { readonly children?: ReactNode }) {
