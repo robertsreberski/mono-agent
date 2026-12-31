@@ -1,6 +1,8 @@
 /// <reference types="@vitest/browser/providers/playwright" />
 
-import type { Frame, Route } from "playwright";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Frame, Page, Route } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import { isWholeDocument, replyVisualHeaders, replyVisualPreamble } from "../../src/reply-visual-kit.ts";
 import type { WebTheme } from "../../src/appearance-contract.ts";
@@ -195,3 +197,118 @@ export const pressEscapeInReplyVisual: BrowserCommand<[]> = async (context) => {
   await frame.locator("button").first().focus();
   await context.page.keyboard.press("Escape");
 };
+
+export interface VisualServerCheck {
+  /** The headers the real `/visual` route answered with. */
+  readonly status: number | undefined;
+  readonly csp: string | undefined;
+  readonly connectionAllowlist: string | undefined;
+  readonly ready: boolean;
+  /** A fetch from inside the page was refused. */
+  readonly fetchBlocked: boolean;
+  readonly controlled: boolean;
+  /** Opened again with the service worker answering the shell. */
+  readonly readyControlled: boolean;
+  readonly violations: readonly string[];
+}
+
+/**
+ * A stored HTML attachment through the real built console: its server, its
+ * shell and service worker, and the real `/visual` route. Only the thread data
+ * is synthetic; the page's bytes are the console's own durable copy on disk.
+ */
+export const checkVisualServer: BrowserCommand<[bootstrap: object, detail: object, uploadId: string, html: string]> = async (context, bootstrap, detail, uploadId, html) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const { startWebServer } = await import(/* @vite-ignore */ new URL("../../dist/server.js", import.meta.url).href);
+  const { prepareWebStatePaths } = await import(/* @vite-ignore */ new URL("../../dist/state-paths.js", import.meta.url).href);
+  const { DatabaseSync } = await import("node:sqlite");
+  const cache = new URL("../node_modules/.cache/", import.meta.url);
+  await mkdir(cache, { recursive: true });
+  const root = await mkdtemp(new URL("reply-visual-", cache).pathname);
+  const thread = (detail as { thread: { id: string; title: string } }).thread;
+  let server: { port: number; stop(): Promise<void> } | undefined;
+  const browser = await context.page.context().browser()!.newContext({ serviceWorkers: "allow", viewport: { width: 1280, height: 900 } });
+  try {
+    const stateDir = join(root, "state");
+    server = await startWebServer({
+      port: 0, host: "127.0.0.1", stateDir, staticDir: new URL("../dist/", import.meta.url).pathname,
+      discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [],
+    }) as { port: number; stop(): Promise<void> };
+    // The console's durable copy of a reply visual, as the service keeps one.
+    const paths = await prepareWebStatePaths({ stateDir }) as { database: string; uploads: string };
+    const storageName = "reply-visual-fixture.bin";
+    await mkdir(paths.uploads, { recursive: true });
+    await writeFile(join(paths.uploads, storageName), html, { mode: 0o600 });
+    const database = new DatabaseSync(paths.database);
+    const now = new Date().toISOString();
+    database.prepare(`INSERT INTO attachments (id, thread_id, message_id, name, content_type, size_bytes, kind, status, uploaded, origin, storage_name, created_at, updated_at)
+      VALUES (?, NULL, NULL, 'latency.html', 'text/html', ?, 'document', 'committed', 1, 'reply', ?, ?, ?)`)
+      .run(uploadId, Buffer.byteLength(html), storageName, now, now);
+    database.close();
+
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(30_000);
+    const violations: string[] = [];
+    await tab.exposeFunction("recordViolation", (entry: string) => violations.push(entry));
+    await tab.addInitScript(`
+      localStorage.setItem("mono-agent.web.selected-agent", "alpha");
+      document.addEventListener("securitypolicyviolation", event => {
+        void window.recordViolation(event.effectiveDirective + " " + event.blockedURI);
+      });
+    `);
+    await serveThread(tab, bootstrap, detail);
+    let visual: { status: number; headers: Record<string, string> } | undefined;
+    tab.on("response", (response) => {
+      if (/\/uploads\/[^/]+\/visual$/u.test(new URL(response.url()).pathname)) {
+        visual = { status: response.status(), headers: response.headers() };
+      }
+    });
+    const open = async (): Promise<boolean> => {
+      await tab.getByRole("button", { name: `Open ${thread.title}`, exact: true }).click();
+      await tab.locator("iframe.reply-visual:not(.is-waiting)").waitFor();
+      return true;
+    };
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    const ready = await open();
+    const frame = tab.frames().find((candidate) => /\/visual$/u.test(new URL(candidate.url()).pathname));
+    const fetchBlocked = frame === undefined ? false : await frame.evaluate(`fetch("/api/v1/bootstrap").then(() => false, () => true)`) as boolean;
+    await tab.evaluate("navigator.serviceWorker.ready.then(() => undefined)");
+    await tab.reload();
+    const controlled = await tab.evaluate("navigator.serviceWorker.controller !== null") === true;
+    const readyControlled = await open();
+    return {
+      status: visual?.status,
+      csp: visual?.headers["content-security-policy"],
+      connectionAllowlist: visual?.headers["connection-allowlist"],
+      ready, fetchBlocked, controlled, readyControlled,
+      violations: violations.filter((entry) => !entry.startsWith("script-src eval")),
+    };
+  } finally {
+    await browser.close();
+    await server?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+};
+
+/** The synthetic thread data; the console's own files and `/visual` go to the real server. */
+async function serveThread(page: Page, bootstrap: object, detail: object): Promise<void> {
+  const thread = (detail as { thread: { id: string } }).thread;
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.startsWith("/api/v1/uploads/")) {
+      await route.fallback();
+      return;
+    }
+    const body = path === "/api/v1/bootstrap" ? bootstrap
+      : path === `/api/v1/threads/${thread.id}` ? detail
+      : path === "/api/v1/threads" ? { threads: [thread] }
+      : path === "/api/v1/threads/active" ? { threads: [], total: 0, truncated: false, runningCounts: {} }
+      : path.endsWith("/skills") ? { status: "unsupported", items: [] }
+      : path === "/api/v1/host/update" ? { update: { state: "unsupported", reason: "not_managed" }, checking: false }
+      : path.endsWith("/projects") || path.endsWith("/tags") ? []
+      : path.endsWith("/events") ? null : {};
+    await route.fulfill(body === null
+      ? { contentType: "text/event-stream", body: ": synthetic idle\n\n" }
+      : { json: body });
+  });
+}

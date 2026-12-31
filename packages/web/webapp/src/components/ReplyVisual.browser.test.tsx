@@ -17,6 +17,7 @@ import layout from "../test/visuals/layout.html?raw";
 import options from "../test/visuals/options.html?raw";
 import timeline from "../test/visuals/timeline.html?raw";
 import trend from "../test/visuals/trend.html?raw";
+import { agent, bootstrap, thread } from "../test/fixtures";
 import type { MessagePart, WebMessage } from "../types";
 import { liveVisualCount } from "../visual-instances";
 import { clearReplyImageBlobs } from "./reply-image-cache";
@@ -70,6 +71,16 @@ declare module "@vitest/browser/context" {
       readonly nested: readonly { readonly viewport: number; readonly scrollHeight: number; readonly scrollable: boolean; readonly endReachable: boolean }[];
     }[]>;
     pressEscapeInReplyVisual(): Promise<void>;
+    checkVisualServer(bootstrap: object, detail: object, uploadId: string, html: string): Promise<{
+      readonly status: number | undefined;
+      readonly csp: string | undefined;
+      readonly connectionAllowlist: string | undefined;
+      readonly ready: boolean;
+      readonly fetchBlocked: boolean;
+      readonly controlled: boolean;
+      readonly readyControlled: boolean;
+      readonly violations: readonly string[];
+    }>;
     focusInsideReplyVisual(): Promise<{ readonly tag: string; readonly left: number; readonly right: number; readonly top: number; readonly padding: string }>;
   }
 }
@@ -826,4 +837,32 @@ describe("behaviour around a visual", () => {
     expect(agent).toHaveBeenCalledTimes(1);
     expect(clicks).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("the real console server", () => {
+  // @mono-agent/web: VITE_DIAGRAM_SERVER=1 pnpm run test:browser -- ReplyVisual
+  it.skipIf(import.meta.env.VITE_DIAGRAM_SERVER !== "1" || webkit)(
+    "opens a stored HTML attachment through its real /visual route, in the real shell, with the service worker in control",
+    async () => {
+      const uploadId = "d4e7b8c3-2c3d-4e5f-9a01-1b2c3d4e5f60";
+      const conversation = thread("visual-thread", "alpha", { title: "Synthetic visual conversation" });
+      const { contentUrl: _signed, ...stored } = visualPart(idFor(0), headline);
+      const part: Attachment = { ...stored, storedUrl: `/api/v1/uploads/${uploadId}/content` };
+      const result = await commands.checkVisualServer(
+        bootstrap([agent("alpha")], [conversation], conversation.id),
+        { thread: conversation, messages: [{ ...reply(`Latency first:\n\n![Latency summary](reply-part:${part.id})`, [part]), threadId: conversation.id }] },
+        uploadId,
+        headline,
+      );
+      expect(result.status).toBe(200);
+      expect(result.csp).toMatch(/^sandbox allow-scripts; default-src 'none';/u);
+      expect(result.connectionAllowlist).toBe("()");
+      expect(result.ready).toBe(true);
+      expect(result.fetchBlocked).toBe(true);
+      expect(result.controlled).toBe(true);
+      expect(result.readyControlled).toBe(true);
+      expect(result.violations.filter((entry) => !entry.startsWith("connect-src"))).toEqual([]);
+    },
+    120_000,
+  );
 });
