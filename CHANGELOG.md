@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-- Show PDFs in the web console as a card with page 1, the page count and
-  size, **Open** and **Download**, for an answer's PDFs and ones you send;
-  in a sentence a PDF is a chip. **Open** shows every page in a built-in
-  reader with zoom and selectable text, also offline once pdf.js has been
-  used. A PDF that cannot be drawn keeps the plain file card.
 - Show an `.html` file an answer places in the web console as a live,
   sandboxed page where it is written, with Expand and a More menu (Reload,
   Hide, View source, Download file); in a sentence it is a chip that opens it.
@@ -22,6 +17,11 @@
   use and stays out of the precache; diagram types already drawn on a device
   then draw offline. Lean mode asks once before the first download, and that
   tap covers later types and renderer updates.
+- Show PDFs in the web console as a card with page 1, the page count and
+  size, **Open** and **Download**, for an answer's PDFs and ones you send;
+  in a sentence a PDF is a chip. **Open** shows every page in a built-in
+  reader with zoom and selectable text, also offline once pdf.js has been
+  used. A PDF that cannot be drawn keeps the plain file card.
 - Show reply files in place in the web console: `![Title](reply-part:<id>)`
   in an answer shows that message's picture, SVG or file card where it is
   written, adjacent pictures as one uncropped row, and a file that could not
