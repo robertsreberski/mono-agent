@@ -866,3 +866,47 @@ describe("the real console server", () => {
     120_000,
   );
 });
+
+describe("pages that fill their frame, in screenshots", () => {
+  it.skipIf(webkit)("shows a min-height: 100vh page inline and a long report scrolled to its end", async () => {
+    if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(1440, 900);
+    await commands.emulateColorScheme("light");
+    const filling = whole(
+      "body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.5 var(--font-sans);color:var(--text)}"
+        + ".card{padding:16px 20px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface)}",
+      "<div class=\"card\" id=\"end\"><b>Rollback ready</b><br>Ranking step off, cache lookup first.</div>",
+    );
+    const parts = [visualPart(idFor(0), filling), visualPart(idFor(1), `${report}<p id="end">End of report.</p>`)];
+    await commands.routeReplyVisuals({ pages: { [idFor(0)]: filling, [idFor(1)]: `${report}<p id="end">End of report.</p>` } });
+    show(reply([
+      "The rollback plan, as a page of its own:",
+      "",
+      `![Rollback plan](reply-part:${idFor(0)})`,
+      "",
+      "Every finding from the incident:",
+      "",
+      `![Incident findings](reply-part:${idFor(1)})`,
+      "",
+      "The cache change follows next week.",
+    ].join("\n"), parts));
+    const [fills, long] = await settledHeights(2);
+    expect(fills).toBeLessThan(260);
+    expect(long).toBe(4000);
+    await commands.parkPointer();
+    if (shotDirectory) {
+      await page.screenshot({ path: `${shotDirectory}/visual-min-height-page-desktop-light.png`, element: document.querySelector<HTMLElement>(".reply-visual-figure")! });
+    }
+    const ends = await commands.reachEndOfReplyVisuals();
+    expect(ends.every((end) => end.scrollable && end.endReachable)).toBe(true);
+    if (shotDirectory) {
+      // As if the reader had scrolled the transcript to the bottom of the long
+      // report's frame (this harness's page does not scroll by itself).
+      const frame = readyFrames()[1]!;
+      const column = document.querySelector<HTMLElement>("[data-testid='column']")!;
+      column.style.transform = `translateY(${Math.round(window.innerHeight - 140 - frame.getBoundingClientRect().bottom)}px)`;
+      await page.screenshot({ path: `${shotDirectory}/visual-long-report-end-desktop-light.png` });
+      column.style.transform = "";
+    }
+  }, 60_000);
+});
