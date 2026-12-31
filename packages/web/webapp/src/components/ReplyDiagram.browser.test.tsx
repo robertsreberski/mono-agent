@@ -277,6 +277,43 @@ describe("Mermaid diagrams in replies", () => {
     expect(image.getBoundingClientRect().width).toBeLessThanOrEqual(width!);
   });
 
+  it("waits for a finished answer to be typed out before drawing", async () => {
+    const text = `The request path gained one hop:\n\n${fence(FLOWCHART)}\n\nThe cache step is new.`;
+    const from = text.indexOf("```mermaid") + 20;
+    for (let round = 0; round < 12; round += 1) {
+      const id = `typed-${round}`;
+      const view = render(<Harness messages={[reply(id, text.slice(0, from + round * 9), "running")]} />);
+      await new Promise((resolve) => setTimeout(resolve, 40 + round * 15));
+      const notes: string[] = [];
+      const observer = new MutationObserver(() => {
+        const note = view.container.querySelector(".reply-diagram-note")?.textContent;
+        if (note) notes.push(note);
+      });
+      observer.observe(view.container, { childList: true, subtree: true, characterData: true });
+      view.rerender(<Harness messages={[reply(id, text)]} />);
+      await drawnImage("Search request path in 4.2");
+      observer.disconnect();
+      expect(notes, `finished ${round * 9} characters into the source`).toEqual([]);
+      cleanup();
+    }
+  }, 30_000);
+
+  it("draws the whole diagram when its last part arrives in a single step", async () => {
+    const text = `The request path gained one hop:\n\n${fence(FLOWCHART)}`;
+    const view = render(<Harness messages={[reply("jump", text.slice(0, text.indexOf("[Results]") + 4), "running")]} />);
+    await waitFor(() => expect(view.container.querySelector("pre code")?.textContent).toContain("D[Res"));
+    // A slow frame: the typing animation reveals everything that is left at once.
+    const nextFrame = window.requestAnimationFrame;
+    window.requestAnimationFrame = (callback) => window.setTimeout(() => callback(performance.now()), 600);
+    try {
+      view.rerender(<Harness messages={[reply("jump", text)]} />);
+      await drawnImage("Search request path in 4.2");
+    } finally {
+      window.requestAnimationFrame = nextFrame;
+    }
+    expect(view.container.querySelector(".reply-diagram-note")).toBeNull();
+  }, 20_000);
+
   it("draws a sequence diagram", async () => {
     render(<Harness messages={[reply("sequence", fence(SEQUENCE))]} />);
     const image = await drawnImage("Opening a conversation");

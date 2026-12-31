@@ -138,8 +138,13 @@ export const inspectReplyVisuals: BrowserCommand<[]> = async (context) => {
 /** Tab into the first visual frame that has controls and report its focused element and frame box. */
 export const focusInsideReplyVisual: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  const frame = context.page.frames().find((candidate) => ROUTE.test(new URL(candidate.url(), "http://x").pathname)
-    && candidate.childFrames().length === 0);
+  // A page can say it is ready before Playwright has noted its address.
+  let frame: Frame | undefined;
+  for (let attempt = 0; frame === undefined && attempt < 50; attempt += 1) {
+    if (attempt > 0) await context.page.waitForTimeout(100);
+    frame = context.page.frames().find((candidate) => ROUTE.test(new URL(candidate.url(), "http://x").pathname)
+      && candidate.childFrames().length === 0);
+  }
   if (frame === undefined) throw new Error("No visual frame");
   return await frame.evaluate(`(() => {
     const control = document.querySelector("input, button, select");

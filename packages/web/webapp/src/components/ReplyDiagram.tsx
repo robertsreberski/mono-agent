@@ -1,11 +1,12 @@
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { type ComponentProps, isValidElement, type ReactNode, useContext, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { copyTextWithFallback } from "../clipboard";
 import { useDataMode } from "../data-mode";
 import { diagramErrorLine, diagramLoadFailed, diagramRendererCached, diagramTheme, renderDiagram } from "../diagram-renderer";
 import { Icon } from "./Icon";
 import { figureSize, rememberFigureSize } from "../figure-sizes";
+import { SHOWN_LENGTH_PROPERTY, WholeTextLength } from "../shown-text";
 import { EnsureMessageGallery, useGalleryImage } from "./ImageGallery";
 import { ReplyFigure } from "./ReplyFigure";
 import { startReplyAttachmentDownload } from "./ReplyParts";
@@ -17,16 +18,19 @@ interface HastNode {
   readonly type?: string;
   readonly tagName?: string;
   readonly value?: string;
-  readonly properties?: { readonly className?: unknown };
+  readonly properties?: { readonly className?: unknown; readonly [SHOWN_LENGTH_PROPERTY]?: unknown };
   readonly children?: readonly HastNode[];
 }
 
 const textOf = (node: HastNode): string =>
   node.type === "text" ? node.value ?? "" : (node.children ?? []).map(textOf).join("");
 
+const codeOf = (node: unknown): HastNode | undefined =>
+  (node as HastNode | undefined)?.children?.find((child) => child.type === "element");
+
 /** The source of a fenced ```mermaid block, from the `pre` element Markdown made of it. */
 export function mermaidSource(node: unknown): string | undefined {
-  const code = (node as HastNode | undefined)?.children?.find((child) => child.type === "element");
+  const code = codeOf(node);
   const classes = code?.tagName === "code" ? code.properties?.className : undefined;
   if (!Array.isArray(classes) || !classes.includes("language-mermaid")) return undefined;
   return textOf(code!).replace(/\n$/u, "");
@@ -118,12 +122,13 @@ function useSlotWidth(): [(element: HTMLDivElement | null) => void, number | und
  * Outside a message (a carried branch summary, a system message) it brings its
  * own viewer, as tool images do.
  */
-export function ReplyDiagram(props: { readonly code: string; readonly source: ReactNode }) {
+export function ReplyDiagram(props: { readonly code: string; readonly source: ReactNode; readonly whole?: boolean }) {
   return <EnsureMessageGallery><Diagram {...props} /></EnsureMessageGallery>;
 }
 
-function Diagram({ code, source }: { readonly code: string; readonly source: ReactNode }) {
-  const running = useMessageRunning();
+function Diagram({ code, source, whole = true }: { readonly code: string; readonly source: ReactNode; readonly whole?: boolean }) {
+  // Half-typed source is not a diagram yet: it would draw wrongly or fail.
+  const running = useMessageRunning() || !whole;
   const lean = useDataMode() === "lean";
   const theme = useSyncExternalStore(subscribeToTheme, themeSnapshot, () => "");
   const [slotRef, slotWidth] = useSlotWidth();
@@ -249,7 +254,14 @@ function Diagram({ code, source }: { readonly code: string; readonly source: Rea
  * other block stays a code block.
  */
 export function MarkdownPre({ node, ...props }: ComponentProps<"pre"> & { readonly node?: unknown }) {
-  const code = mermaidSource(node);
+  // The primitive hands `node` over one render late, so the last words of an
+  // answer could stay missing from it. The code element inside is current.
+  const inner = isValidElement<{ readonly node?: unknown }>(props.children) ? props.children.props.node : undefined;
+  const current = inner === undefined ? node : { children: [inner] };
+  const code = mermaidSource(current);
+  const wholeLength = useContext(WholeTextLength);
+  const shownLength = codeOf(current)?.properties?.[SHOWN_LENGTH_PROPERTY];
   const source = <pre {...props} />;
-  return code === undefined ? source : <ReplyDiagram code={code} source={source} />;
+  return code === undefined ? source
+    : <ReplyDiagram code={code} source={source} whole={wholeLength === undefined || shownLength === undefined || shownLength === wholeLength} />;
 }
