@@ -309,10 +309,12 @@ describe("HTML visuals written in place", () => {
   });
 
   it("shows the failure line with Retry for a page that cannot be reached", async () => {
+    if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(1440, 900);
     const part = visualPart(idFor(0), headline);
     await commands.routeReplyVisuals({ pages: { [part.id]: headline }, unreachable: [part.id] });
     show(reply(`Latency first:\n\n![Latency by release](reply-part:${part.id})\n\nThen the rest.`, [part]));
-    const note = await screen.findByText("Couldn’t load “Latency by release”.", {}, { timeout: 10_000 });
+    const note = await screen.findByText("Couldn’t load this visual.", {}, { timeout: 10_000 });
     expect(await commands.replyVisualRequests()).toHaveLength(2);
     expect(document.querySelector("iframe")).toBeNull();
     if (shotDirectory) {
@@ -482,5 +484,104 @@ describe("keyboard, motion and colour", () => {
     const gate = await screen.findByRole("button", { name: "Open Large, 3.0 MiB" });
     expect(getComputedStyle(gate).borderTopStyle).toBe("solid");
     expect(getComputedStyle(gate).borderTopWidth).toBe("1px");
+  });
+});
+
+/** An invented screenshot: a settings form, drawn in the browser. */
+async function picture(width: number, height: number, label: string, accent: string): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#f4f5f2";
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = accent;
+  context.fillRect(0, 0, width, Math.round(height * 0.09));
+  context.fillStyle = "#ffffff";
+  context.font = `${Math.round(height * 0.04)}px sans-serif`;
+  context.fillText(label, Math.round(width * 0.05), Math.round(height * 0.06));
+  context.fillStyle = "#d9ddd6";
+  for (let row = 0; row < 5; row += 1) {
+    context.fillRect(Math.round(width * 0.05), Math.round(height * (0.16 + row * 0.12)), Math.round(width * 0.9), Math.round(height * 0.07));
+  }
+  return await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!), "image/png"));
+}
+
+describe("a whole answer with a visual, a diagram and pictures", () => {
+  async function renderAnswer(width: number, scheme: "light" | "dark") {
+    if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(width, 1900);
+    await commands.emulateColorScheme(scheme);
+    const chart = visualPart(idFor(0), trend);
+    const before = await picture(390, 844, "Goal · before", "#a46618");
+    const after = await picture(1280, 800, "Goal · after", "#24725f");
+    const images = new Map([[idFor(1), before], [idFor(2), after]]);
+    const image = (id: string, name: string, blob: Blob): Attachment => ({
+      ...visualPart(id, ""), name, mediaType: "image/png", sizeBytes: blob.size,
+    });
+    const parts = [chart, image(idFor(1), "goal-before.png", before), image(idFor(2), "goal-after.png", after)];
+    vi.spyOn(api, "replyAttachmentContent").mockImplementation(async (url) => {
+      const id = /reply-attachments\/([^/]+)\/content/u.exec(url)![1]!;
+      const blob = images.get(id)!;
+      const part = parts.find((candidate) => candidate.id === id)!;
+      return new Response(blob, { headers: { "content-type": "image/png", "content-length": String(blob.size), "x-mono-agent-integrity-id": part.integrityId } });
+    });
+    await commands.routeReplyVisuals({ pages: { [chart.id]: trend } });
+    const text = [
+      "Release 0.44 doubled search latency. The cause is the new ranking step, which now runs before the cache lookup.",
+      "",
+      `![Latency by release](reply-part:${chart.id})`,
+      "",
+      "The request path gained one hop:",
+      "",
+      "```mermaid\nflowchart LR\n  accTitle: Search request path in 0.44\n  A[Query] --> B[Parse] --> C[Rank v2] --> D[Cache] --> E[Results]\n```",
+      "",
+      "Settings page, before and after:",
+      "",
+      `![Before](reply-part:${idFor(1)}) ![After](reply-part:${idFor(2)})`,
+      "",
+      "Rolling back the ranking step takes a day; caching rank scores takes four.",
+    ].join("\n");
+    show(reply(text, parts));
+    await waitForReady(1);
+    await waitFor(() => {
+      expect(document.querySelector("img.reply-diagram")).not.toBeNull();
+      const pictures = [...document.querySelectorAll<HTMLImageElement>(".reply-images img")];
+      expect(pictures).toHaveLength(2);
+      expect(pictures.every((shown) => shown.complete && shown.naturalWidth > 0)).toBe(true);
+    }, { timeout: 15_000 });
+    await commands.parkPointer();
+    return document.querySelector<HTMLElement>("[data-testid='column']")!;
+  }
+
+  it.each(webkit ? [[390, "phone", "dark"]] as const : [[1440, "desktop", "light"], [390, "phone", "dark"]] as const)(
+    "lays the answer out at %ipx (%s, %s)", async (width, label, scheme) => {
+      const column = await renderAnswer(width, scheme);
+      const markdown = column.querySelector<HTMLElement>(".message-assistant .markdown")!;
+      const frame = readyFrames()[0]!;
+      // The visual sits in the text column, its content lined up with the prose.
+      expect(Math.round(frame.getBoundingClientRect().width)).toBe(Math.round(markdown.getBoundingClientRect().width) + 8);
+      expect(column.scrollWidth).toBeLessThanOrEqual(column.clientWidth);
+      if (shotDirectory) await page.screenshot({ path: `${shotDirectory}/visual-answer-${label}-${scheme}.png`, element: column });
+    },
+  );
+
+  it.skipIf(webkit)("opens the Expand dialog and the More menu", async () => {
+    await renderAnswer(1440, "light");
+    screen.getByRole("button", { name: "More actions for Latency by release" }).click();
+    await screen.findByRole("menu");
+    if (shotDirectory) await page.screenshot({ path: `${shotDirectory}/visual-more-menu-desktop-light.png`, element: document.querySelector<HTMLElement>("[data-testid='column']")! });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    if (shotDirectory) await page.viewport(1440, 900);
+    screen.getByRole("button", { name: "Expand Latency by release" }).click();
+    const dialog = await screen.findByRole("dialog", { name: "Latency by release" });
+    await waitForReady(2);
+    const box = dialog.getBoundingClientRect();
+    expect(Math.round(box.width)).toBe(1100);
+    if (shotDirectory) {
+      await commands.parkPointer();
+      await page.screenshot({ path: `${shotDirectory}/visual-expand-desktop-light.png` });
+    }
   });
 });

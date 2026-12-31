@@ -2210,6 +2210,12 @@ typed Blob in `<img>`) and file cards in place, and a
 repeated below the answer. Search, thread previews, job cards, push previews,
 Copy and PDF export read references by title
 ([`reply-reference-text.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-reference-text.ts)).
+A placed `.html` file runs as a live page in a frame with
+`sandbox="allow-scripts"`. Only the `/visual` routes serve it as a page, with a
+no-network policy and a preamble of the console's colours, the optional kit and
+a small host script
+([`reply-visual-kit.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-visual-kit.ts));
+`/content` keeps serving it as a download.
 
 SQLite stores only inert artifact/app identity and retention metadata. The
 store independently caps rich reply outcomes at `MAX_AGENT_REPLY_PARTS`; an
@@ -2960,9 +2966,11 @@ The browser API is rooted at `/api/v1`:
   read returns it unshaped
 - `GET /threads/:id/ask` and `POST /threads/:id/ask` for the current structured
   `AskUser` snapshot and atomic answer submission
-- `POST /uploads`, `PUT/GET /uploads/:id/content`, and `DELETE /uploads/:id`
+- `POST /uploads`, `PUT/GET /uploads/:id/content`, `GET /uploads/:id/visual`
+  (a kept HTML reply as a sandboxed page), and `DELETE /uploads/:id`
 - Message-bound rich reply routes under
-  `/threads/:threadId/messages/:messageId`: `GET` reply-attachment content and
+  `/threads/:threadId/messages/:messageId`: `GET` reply-attachment content, the
+  same HTML attachment as a sandboxed page (`/visual`) and
   MCP App resources, `POST` MCP App bridge requests, plus exact-origin `POST`
   access routes that re-project a retained authoritative part with a fresh
   short-lived browser capability

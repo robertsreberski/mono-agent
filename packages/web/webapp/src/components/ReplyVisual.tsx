@@ -301,7 +301,7 @@ export function VisualFrame({
     return (
       <div className="reply-diagram-note reply-visual-failed" role="note">
         <Icon name="alert" size={14} />
-        <span>Couldn’t load “{title}”.</span>
+        <span>Couldn’t load this visual.</span>
         <button type="button" onClick={() => { setAsked(true); restart(); }}>Retry</button>
       </div>
     );

@@ -2209,10 +2209,11 @@ with no file shows as its plain title and grants nothing.
   at its natural ratio, never upscaled and at most 560px tall (60% of the screen
   height on a phone). Adjacent pictures form one row at a common height, each at
   its own ratio and none cropped. Any other file is its download card, titled
-  with the reference's title and then `name · type · size`. An `.html` file is a
-  card too.
+  with the reference's title and then `name · type · size`. An `.html` file is
+  a live page; see [HTML visuals](#html-visuals).
 - **Inside a sentence or a table cell**, a picture is a small thumbnail that
-  opens the viewer and a file is a chip that downloads it.
+  opens the viewer, an `.html` file is a chip that opens it in a dialog, and any
+  other file is a chip that downloads it.
 - **A file that could not be published**, `![Title](reply-part:failed-<code>)`,
   is one quiet line: `Couldn't show "Title": file not found`. The rest of the
   answer always shows.
@@ -2252,9 +2253,9 @@ files under `~/.mono-agent/web/uploads`. The image is then served from the same
 stable, token-free path an upload uses, so it survives the access window, the
 retention deadline, and the agent being stopped. Every step is best-effort: a
 failed fetch, a hash mismatch, or an offline agent leaves the part on its
-ordinary capability path and never affects the turn. An `svg` is kept the same
-way but stays a download on that path; other file types are not kept — they
-keep the capability path.
+ordinary capability path and never affects the turn. An `svg` or `.html` file
+is kept the same way but stays a download on that path; other file types are
+not kept — they keep the capability path.
 
 Each browser capability is projected for an exact thread/message/part with a
 ten-minute access window that never extends the reply part's retention deadline.
@@ -2325,6 +2326,81 @@ renderer is cached. That first tap is consent for the renderer as a whole:
 other diagram types, and the renderer's own updates, then load as they are
 needed without asking again. Telegram, Slack and PDF export keep the block as
 code.
+
+## HTML visuals
+
+An `.html` file an answer places on a line of its own,
+`![Latency by release](reply-part:<part id>)`, runs as a live page where it is
+written: transparent, unframed, as tall as its content, with its title, an
+**Expand** button and a **More** menu beneath. Inside a sentence or a table cell
+it is a chip that opens it. An HTML file the answer does not place stays a file
+card below the answer.
+
+- **The page.** It is an ordinary web page: scripts, canvas, inline SVG,
+  `eval`, `data:` media and nested `srcdoc` frames all work, in every browser.
+  A file that starts with `<!doctype`, `<html`, `<head` or `<body` is left as
+  written; any other file is a fragment and also gets a small optional kit of
+  classes for stats, bars, charts, timelines and tables. Either way the page
+  receives the console's colours as CSS variables (`--text`, `--accent`,
+  `--viz-1` to `--viz-6` and the rest), light and dark, and a nested
+  `srcdoc` page gets the same colours and a height that fits its content. A
+  `<pre class="mermaid">` block in the page is drawn by the console and
+  returned as a picture.
+- **Expand** opens a second copy of the page in a dialog that scrolls; Escape,
+  the backdrop or Close closes it. **More** offers **Reload**, **Hide** (then
+  **Show**), **View source** and **Download file**.
+- **Loading.** A page loads as it comes within about 600px of the screen and
+  stays hidden behind a pulsing box until it says it is ready. A palette change
+  reloads it; light and dark switch inside the page without a reload. At most
+  six pages run at once, an open dialog included; the one farthest from view is
+  unloaded and keeps its height until it comes back. A page is never taller
+  than 4000px. Its height is remembered per file, so a second visit does not
+  jump.
+- **Lean mode** opens pages up to 32 KiB on their own; larger ones wait for a
+  tap that names their size. Pages over 2 MiB always wait for a tap.
+- **Old conversations and expired access.** The console's own copy is used
+  when there is one, else the reply's access, minted again when it is within 30
+  seconds of expiring. A page that loads but never says it is ready is tried
+  once more with fresh access, then shows “Couldn't load this visual.” with
+  **Retry**.
+- **A page that froze the tab.** Just before a page opens, the console notes it
+  in local storage, and removes the note when the page reports that it is alive
+  1.5 seconds after loading, when it is closed, or when you leave normally. If
+  the tab died in between, that page shows “Didn't finish loading last time.
+  Tap to open” the next time instead of opening on its own.
+
+The page is served by `GET /api/v1/uploads/:id/visual` (the console's copy) or
+`GET /api/v1/threads/:t/messages/:m/reply-attachments/:p/visual?expires&token`
+(the reply's access), both only for `text/html`, with
+`Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src
+'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:;
+media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none';
+frame-ancestors 'self' <extension origins>`, `Connection-Allowlist: ()`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`Cross-Origin-Resource-Policy: same-origin` and
+`Cache-Control: private, max-age=300`. `/content` keeps serving the same file as
+a download. The frame is `sandbox="allow-scripts"`, never with
+`allow-same-origin`, so the page cannot reach the console, its storage or its
+API, and the console accepts messages only from frames it created.
+
+**Risks we accept.**
+
+1. **Safari and iPhone.** WebKit lets WebRTC past the page's policy. A hostile
+   or tricked page could send out whatever is inside it. Chrome contained every
+   route we tried.
+2. **Freezes.** A page stuck in a loop freezes the whole tab in Safari. The note
+   above stops it repeating when you reload; a freeze that starts later than 1.5
+   seconds after loading is not caught.
+3. **Misleading content.** A page can draw fake buttons or text. It cannot act
+   on the console.
+4. **Battery.** A page can keep the processor busy while it is on screen. Use
+   **Hide** or **Reload**.
+5. **Links** inside a page do not open, and nothing loads from the network.
+   Links belong in the answer's text.
+6. **Firefox and real iPhones** are not tested.
+
+Telegram, Slack and PDF export are unchanged: the HTML file arrives as an
+attachment, or is named in the PDF.
 
 ## Attachments use the browser device picker
 

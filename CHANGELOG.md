@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Show an `.html` file an answer places in the web console as a live,
+  sandboxed page where it is written, with Expand and a More menu (Reload,
+  Hide, View source, Download file); in a sentence it is a chip that opens it.
+  Pages get the console's colours and an optional kit, have no network, and
+  are served only by new `/visual` routes; `/content` stays a download. See
+  the accepted risks in the web console guide.
 - Draw fenced `mermaid` blocks in finished web console messages as diagrams
   in the console's colours, with Copy source, Show source and Download SVG.
   Invalid source stays as code with a one-line note. Mermaid loads on first

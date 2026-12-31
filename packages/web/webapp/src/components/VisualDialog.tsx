@@ -26,11 +26,13 @@ function VisualSheet({
   readonly returnFocus?: RefObject<HTMLElement | null>;
   readonly children: ReactNode;
 }) {
+  // Focus starts on the sheet itself, not on its first button.
+  const popupRef = useRef<HTMLDivElement>(null);
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop className="lightbox-backdrop" />
-        <Dialog.Popup className="visual-dialog" aria-label={label} finalFocus={returnFocus ?? true}>
+        <Dialog.Popup ref={popupRef} className="visual-dialog" aria-label={label} initialFocus={popupRef} finalFocus={returnFocus ?? true}>
           <header className="visual-dialog-header">
             <Dialog.Title className="visual-dialog-title">{title}</Dialog.Title>
             {actions}
