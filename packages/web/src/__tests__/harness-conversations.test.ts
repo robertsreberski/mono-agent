@@ -10,14 +10,13 @@ import { fakeDiscoveredAgent, operatorFetch, temporaryRoot } from "./helpers.js"
 
 const sourceId = "agent-one";
 const other = "agent-two";
-const deadPid = 2_147_483_647;
 
 async function fixture() {
   const root = await temporaryRoot();
   const stateDir = join(root, "state");
   const agent = (id: string, pid: number) => fakeDiscoveredAgent({ source: { ...fakeDiscoveredAgent().source, sourceId: id, pid } });
   const service = await WebService.create({ stateDir, discoveryIntervalMs: 0, purgeIntervalMs: 0,
-    discoverImpl: async () => [agent(sourceId, process.pid), agent(other, process.pid), agent("stale", deadPid)],
+    discoverImpl: async () => [agent(sourceId, process.pid), agent(other, process.pid)],
     fetchImpl: operatorFetch(),
   });
   const ingress = await startWebNotificationIngress(service);
@@ -39,7 +38,7 @@ async function fixture() {
   return { chat, store, db, call, ingress };
 }
 
-it("requires the owner bearer, no Origin, the live process and an exact read request", async () => {
+it("requires the owner bearer, no Origin, the matching process and an exact read request", async () => {
   const { store, ingress } = await fixture();
   const { token } = JSON.parse(await readFile(store.paths.notificationIngress, "utf8"));
   const endpoint = new URL("/internal/v1/harness-conversations", ingress.url);
@@ -55,7 +54,6 @@ it("requires the owner bearer, no Origin, the live process and an exact read req
   expect(await post({}, "Bearer wrong")).toBe(401);
   expect(await post({}, undefined, "https://example.invalid")).toBe(403);
   expect(await post({ pid: process.pid + 1 })).toBe(409);
-  expect(await post({ sourceId: "stale", pid: deadPid })).toBe(409);
   expect(await post({ sourceId: "missing" })).toBe(409);
   for (const pid of [undefined, -1, 0, 0.5, String(process.pid)]) expect(await post({ pid })).toBe(400);
   for (const tool of [...CONSOLE_TOOL_NAMES, "History", "__proto__", "constructor", "readconversation"]) {

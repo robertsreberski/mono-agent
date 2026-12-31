@@ -31,7 +31,7 @@ The command writes only these workspace files:
 | --- | --- | --- |
 | `.agents/rules/mono-agent.md` | Always | Includes `context.identityPath` and the optional `context.soulPath`. Antigravity truncates identity files above 24,000 bytes; sync warns. |
 | `.agents/skills.json` | `context.skillsRoot` is configured | Points Antigravity at the skills directory, using Antigravity’s own loading rules. |
-| `.agents/mcp_config.json` | Memory recall is configured | Starts a local MCP server offering `MemoryRecall`, `SearchConversations`, `ListConversations` and `ReadConversation`. |
+| `.agents/mcp_config.json` | Always | Starts a local MCP server offering `MemoryRecall`, `SearchConversations`, `ListConversations` and `ReadConversation`. |
 | `.agents/hooks.json` | `memory.mode` is `bujo` and recall is enabled | Runs a `SessionStart` hook to load a short owner profile. |
 
 Sync does **not** change permissions or settings. It does not edit
@@ -81,9 +81,8 @@ The MCP server always lists the three tools. To block a tool, put its name in
 setting unset does not restrict this bridge. The default-off read grant and
 `tools.allowedTools` govern mono-agent’s own turns, not these owner reads.
 The bridge checks the config again for every call and refuses reads if it
-cannot read the config. Sync still generates the MCP entry only when memory
-recall is configured; an existing entry can offer chat tools independently of
-memory recall.
+cannot read the config. Chat tools work without memory configured; `MemoryRecall`
+then reports an error.
 
 ## Use memory from the running agent
 

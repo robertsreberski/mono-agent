@@ -1303,10 +1303,9 @@ export class WebService {
 
   harnessConversations(sourceId: string, pid: number, tool: string, args: Record<string, unknown>): Record<string, unknown> {
     const connection = this.connections.get(sourceId);
-    const unavailable = new WebConsoleError("agent_not_running", "The web console has no live connection to that agent process.", 409);
-    if (this.stopped || connection?.pid !== pid || this.store.getAgent(sourceId)?.status !== "online") throw unavailable;
-    // A recent heartbeat can outlive a process until the next discovery pass.
-    try { process.kill(pid, 0); } catch { throw unavailable; }
+    if (this.stopped || connection?.pid !== pid || this.store.getAgent(sourceId)?.status !== "online") {
+      throw new WebConsoleError("agent_not_running", "The web console has no live connection to that agent process.", 409);
+    }
     return readHarnessConversations(this.store, sourceId, tool, args);
   }
 
