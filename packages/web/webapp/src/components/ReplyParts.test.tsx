@@ -56,6 +56,7 @@ import type { McpAppPart as McpAppPartValue } from "../types";
 import * as replyImageCache from "./reply-image-cache";
 import { REPLY_IMAGE_REQUEST_TIMEOUT_MS, clearReplyImageBlobs } from "./reply-image-cache";
 import {
+  DOWNLOAD_DONE_MS,
   McpAppPart,
   ReplyAttachmentPart,
   ReplyFailurePart,
@@ -675,7 +676,9 @@ describe("assistant reply files", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
     const button = screen.getByRole("button", { name: "Download report.html" });
     fireEvent.click(button);
-    expect(screen.getByText("text/html · 2 KiB")).toBeVisible();
+    // The kind in plain words, never the media type.
+    expect(screen.getByText("HTML · 2 KB")).toBeVisible();
+    expect(container).not.toHaveTextContent("text/html");
     expect(container.querySelector("img, object, embed, iframe")).toBeNull();
     return waitFor(() => {
       expect(click).toHaveBeenCalledTimes(1);
@@ -687,6 +690,46 @@ describe("assistant reply files", () => {
       expect(status).toHaveTextContent("Download started with refreshed access");
       expect(screen.getAllByRole("status")).toHaveLength(1);
     });
+  });
+
+  it("tells a finished download to a screen reader only, then puts the row back at rest", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "replyAttachmentContent").mockImplementation(async () => attachmentResponse());
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:reply-file") });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    render(attachment(attachmentPart));
+    const status = screen.getByRole("status");
+    const button = screen.getByRole("button", { name: "Download report.txt" });
+
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    // Nothing is shown under the row: the Download mark carries the tick.
+    expect(status).toHaveTextContent("Download started with refreshed access");
+    expect(status).toHaveClass("sr-only");
+    expect(button).toHaveClass("is-done");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(DOWNLOAD_DONE_MS); });
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toBeEmptyDOMElement();
+    expect(button).not.toHaveClass("is-done");
+    expect(button).toBeEnabled();
+  });
+
+  it("keeps a failure on screen until it is tried again", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "replyAttachmentContent").mockRejectedValue(new Error("connection lost"));
+    render(attachment(attachmentPart));
+
+    fireEvent.click(screen.getByRole("button", { name: "Download report.txt" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Check your connection and try again");
+    expect(status).not.toHaveClass("sr-only");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(DOWNLOAD_DONE_MS * 4); });
+    expect(status).toHaveTextContent("Check your connection and try again");
+    expect(screen.getByRole("button", { name: "Try again report.txt" })).toHaveTextContent("Try again");
   });
 
   it("validates decoded attachment bytes when Content-Length is unavailable", async () => {

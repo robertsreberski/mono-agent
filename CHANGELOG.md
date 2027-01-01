@@ -5,6 +5,12 @@
 - Stop "Conversation unavailable" from replacing a conversation in the web
   console while its messages load, earlier ones are added, or a scheduled
   conversation refreshes.
+- Redraw files in the web console as one family of rows: a small sheet (page
+  1 for a PDF), the title over `Kind · size`, **Open** for a PDF and one
+  Download mark, for an answer's files and ones you send. Files one after
+  another form a list. Kinds are named in plain words instead of media types,
+  a finished download shows a tick for a moment and leaves nothing under the
+  row, a failure stays, and a file in a sentence is its underlined title.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

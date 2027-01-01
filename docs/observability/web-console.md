@@ -2208,15 +2208,15 @@ with no file shows as its plain title and grants nothing.
 - **On a line of its own** (also inside a list item or a quote), a picture shows
   at its natural ratio, never upscaled and at most 560px tall (60% of the screen
   height on a phone). Adjacent pictures form one row at a common height, each at
-  its own ratio and none cropped. Any other file is its download card, titled
-  with the reference's title and then `name · type · size`. An `.html` file is
-  a live page; see [HTML visuals](#html-visuals).
+  its own ratio and none cropped. Any other file is a [file row](#file-rows)
+  titled with the reference's title. An `.html` file is a live page; see
+  [HTML visuals](#html-visuals).
 - **Inside a sentence or a table cell**, a picture is a small thumbnail that
-  opens the viewer, an `.html` file is a chip that opens it in a dialog, and any
-  other file is a chip that downloads it.
+  opens the viewer, an `.html` file is its underlined title, which opens it in
+  a dialog, and any other file is its underlined title, which downloads it.
 - **A file that could not be published**, `![Title](reply-part:failed-<code>)`,
-  is one quiet line: `Couldn't show "Title": file not found`. The rest of the
-  answer always shows.
+  is one quiet line in the list of files: `Couldn't show "Title": file not
+  found`. The rest of the answer always shows.
 - **While an answer streams**, a reference still arriving at the end is hidden,
   and a written path such as `![Chart](tmp/chart.png)` is a pulsing box with its
   title. A local-looking path is never requested; after the answer settles it is
@@ -2271,7 +2271,7 @@ forged, cross-thread, unknown, and otherwise invalid references retain the
 generic not-found response. On `reply_access_expired`, the PWA automatically
 asks the exact-origin access route to re-project the authoritative retained part
 and retries the attachment download, app resource, or app bridge request once.
-If that recovery is exhausted, the file card offers **Refresh access** and the
+If that recovery is exhausted, the file row offers **Refresh access** and the
 app card offers **Refresh app access**. A refreshed capability is neither a
 persisted credential nor a retention extension.
 
@@ -2333,8 +2333,8 @@ An `.html` file an answer places on a line of its own,
 `![Latency by release](reply-part:<part id>)`, runs as a live page where it is
 written: transparent, unframed, as tall as its content, with its title, an
 **Expand** button and a **More** menu beneath. Inside a sentence or a table cell
-it is a chip that opens it. An HTML file the answer does not place stays a file
-card below the answer.
+it is its underlined title, which opens it. An HTML file the answer does not
+place stays a file row below the answer.
 
 - **The page.** It is an ordinary web page: scripts, canvas, inline SVG,
   `eval`, `data:` media and nested `srcdoc` frames all work, in every browser.
@@ -2412,14 +2412,33 @@ API, and the console accepts messages only from frames it created.
 Telegram, Slack and PDF export are unchanged: the HTML file arrives as an
 attachment, or is named in the PDF.
 
+## File rows
+
+Every file that is not shown as a picture or a live page is one row, in an
+answer, below it, or in a message you sent: a small sheet of paper, the title
+over `Kind · size`, and a Download mark at the end. Rows one after another
+share a rule and read as one list. Files waiting in the composer keep their
+chips.
+
+- **Title and kind.** The title is the one the answer gave the file, or the
+  file name. The kind is in plain words (`CSV`, `Spreadsheet`, `Word document`,
+  `ZIP archive`), taken from the file name, then the media type, then the
+  extension as written. When the title is not the file name, the name is the
+  title's tooltip and part of Download's accessible name.
+- **Download.** The mark shows a tick for about three seconds once the file is
+  saved, then the row is at rest again; nothing appears under it. Progress and
+  the result are announced to screen readers.
+- **When it fails.** The reason stays under the row until you act, and the
+  mark becomes words: **Refresh access** or **Try again**. A file that is no
+  longer available says so and has no Download.
+
 ## PDFs
 
 A PDF an answer places on a line of its own, an agent's PDF gathered below an
-answer, and a PDF you sent (once the message is sent) show as a card: page 1 in
-its own proportions, the title, the file name, `PDF · 12 pages · 7 KB`, **Open**
-and **Download**. Tapping page 1 opens it too. Inside a sentence or a table
-cell a PDF is a chip that opens it. Files waiting in the composer keep their
-chips.
+answer, and a PDF you sent (once the message is sent) are [file rows](#file-rows)
+with page 1 as the sheet, in its own proportions, `PDF · 12 pages · 7 KB`,
+**Open** and Download. Tapping page 1 opens it too. Inside a sentence or a
+table cell a PDF is its underlined title, which opens it.
 
 **Open** shows the whole PDF in the console's own reader, full screen on a
 phone: every page below the one before, fitted to the width, with the page you
@@ -2429,10 +2448,11 @@ away are released, so a long PDF does not fill a phone's memory. Text can be
 selected and is read by screen readers through pdf.js's text layer. There is no
 search, form filling, links, printing, page thumbnails or annotations.
 
-- **Loading.** Page 1 is fetched and drawn as the card comes within about 600px
-  of the screen. In Lean data mode nothing is fetched until you tap **Show page
-  1**, which names the size; **Open** counts as that tap. The page count and the
-  page's proportions are remembered per file, so a second visit does not jump.
+- **Loading.** Page 1 is fetched and drawn as the row comes within about 600px
+  of the screen. In Lean data mode nothing is fetched until you tap the empty
+  sheet, whose label is **Show page 1** and the size; the size is also in the
+  row. **Open** counts as that tap. The row keeps its height when the page
+  arrives, and the page count and proportions are remembered per file.
 - **Where the bytes come from.** The console keeps its own copy of an agent's
   PDF, so it still opens while the agent is stopped; the agent's access is
   used only when there is no copy. A PDF you sent comes from the console's
@@ -2440,7 +2460,7 @@ search, form filling, links, printing, page thumbnails or annotations.
   them itself and never uses the browser's own PDF viewer.
 - **When it cannot be drawn.** A locked or damaged PDF, or one pdf.js cannot
   read, and any PDF while the renderer cannot be loaded, shows as the plain
-  file card with **Download** (a chip, for one you sent). If the reader fails
+  file row: a blank sheet and Download, without **Open**. If the reader fails
   after it opened, it says “Couldn't open this PDF.” with **Download**.
 - **The renderer.** pdf.js is loaded the first time a PDF is shown and kept out
   of the service worker's precache. Its code, its worker, the character maps
@@ -2489,9 +2509,9 @@ For a pending recorded message, the browser keeps recordings and smaller files
 within the existing device budget. Large companions are recovered by staged
 ID only. If a staged file expires before sending, reselect it in a new draft.
 
-For supported images up to 20 MiB, images are shown rather than filed, and carry no chrome at all: a `png`, `jpeg`, `gif`, or `webp` attachment renders as the picture itself, with no filename, media type, size, or download button beside it. Several in one message share a single row that scrolls sideways rather than reflowing, each cropped to a common height. Selecting one opens it full size, uncropped, with paging, a counter, and a download action — that is where the whole image and its file live. Other file types keep the compact chip or card with their name and size. `svg` is never rendered inline: it is active content, so it stays a download.
+For supported images up to 20 MiB, images are shown rather than filed, and carry no chrome at all: a `png`, `jpeg`, `gif`, or `webp` attachment renders as the picture itself, with no filename, media type, size, or download button beside it. Several in one message share a single row that scrolls sideways rather than reflowing, each cropped to a common height. Selecting one opens it full size, uncropped, with paging, a counter, and a download action — that is where the whole image and its file live. Other file types are a [file row](#file-rows) once sent, and a compact chip while they wait in the composer. `svg` is never rendered inline: it is active content, so it stays a download.
 
-An image whose bytes cannot be shown — no durable copy and a failed or unverifiable fetch — falls back to its ordinary file card, keeping the download and **Refresh access** actions. If the console cannot show you the picture, it still hands you the file.
+An image whose bytes cannot be shown — no durable copy and a failed or unverifiable fetch — falls back to its ordinary file row, keeping the download and **Refresh access** actions. If the console cannot show you the picture, it still hands you the file.
 
 Telegram's optional audio transcription is adapter-specific and is not reused here. Choosing an audio file does not automatically transcribe it.
 

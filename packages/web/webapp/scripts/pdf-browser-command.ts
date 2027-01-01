@@ -175,7 +175,7 @@ export const checkPdfServer: BrowserCommand<[bootstrap: object, detail: object, 
     await fresh.goto(`http://127.0.0.1:${port}/`);
     await fresh.getByRole("button", { name: conversation, exact: true }).click();
     for (const pdf of pdfs) await fresh.getByRole("region", { name: `File attachment: ${pdf.name}`, exact: true }).waitFor();
-    const fallbackCards = await fresh.locator(".reply-attachment .reply-part-action").count();
+    const fallbackCards = await fresh.locator(".file-row .file-action").count();
     const fallbackAlerts = await fresh.getByRole("alert").count();
     return {
       csp, controlled, drawnOnline, firstPdfFiles, firstPdfScriptGzipBytes, precached, drawnOffline,

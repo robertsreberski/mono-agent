@@ -7,6 +7,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import { commands, page, server, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
+import { fileSize as pdfSizeLabel } from "../file-labels";
 import { figureSize, resetFigureSizes } from "../figure-sizes";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
@@ -16,7 +17,6 @@ import scanUrl from "../test/pdf/scan.j2k?url";
 import type { MessagePart, WebAttachment, WebMessage } from "../types";
 import { clearReplyImageBlobs } from "./reply-image-cache";
 import { ReplyAccessProvider } from "./reply-access";
-import { pdfSizeLabel } from "./ReplyPdf";
 import "../styles.css";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
 
@@ -202,16 +202,18 @@ afterEach(async () => {
 });
 
 describe("a PDF in a reply", () => {
-  it("shows page 1, the title, the file name, the page count and size, Open and Download", async () => {
+  it("shows page 1, the title, the page count and size, Open and Download", async () => {
     if (shots) await commands.prepareCapabilityScreenshots(true);
     await page.viewport(1440, 1000);
     const bytes = reportPdf();
     const part = pdfPart(idFor(0), bytes);
     show(question(), reply(`Here is the report for the quarter:\n\n![Quarterly report](reply-part:${part.id})\n\nThe main finding is on the first page.`, [part]));
     const image = await firstPage("Quarterly report");
-    const card = image.closest<HTMLElement>(".pdf-card")!;
-    expect(card.querySelector(".pdf-card-title")).toHaveTextContent("Quarterly report");
-    expect(card.querySelector(".pdf-card-name")).toHaveTextContent("report.pdf");
+    const card = image.closest<HTMLElement>(".file-row")!;
+    expect(card.querySelector(".file-title")).toHaveTextContent("Quarterly report");
+    // The file name is not a line of its own: it is told on hover and in Download's name.
+    expect(card.querySelector(".file-title")).toHaveAttribute("title", "report.pdf");
+    expect(card).not.toHaveTextContent("report.pdf");
     await waitFor(() => expect(within(card).getByText(`PDF · 12 pages · ${pdfSizeLabel(bytes.byteLength)}`)).toBeVisible());
     expect(within(card).getByRole("button", { name: "Open Quarterly report" })).toBeVisible();
     expect(within(card).getByRole("button", { name: "Download report.pdf" })).toBeVisible();
@@ -235,9 +237,14 @@ describe("a PDF in a reply", () => {
     show(question(), reply(`Here is the report for the quarter:\n\n![Quarterly report](reply-part:${part.id})\n\nThe main finding is on the first page.`, [part]));
     const image = await firstPage("Quarterly report");
     expect(column().scrollWidth).toBeLessThanOrEqual(column().clientWidth);
-    const card = image.closest<HTMLElement>(".pdf-card")!;
+    const card = image.closest<HTMLElement>(".file-row")!;
     expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(width);
-    for (const button of within(card).getAllByRole("button")) expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(34);
+    // A thumb's target where the pointer is a thumb.
+    const least = matchMedia("(hover: none), (pointer: coarse)").matches ? 44 : 40;
+    for (const button of within(card).getAllByRole("button")) {
+      expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(least);
+      expect(button.getBoundingClientRect().width).toBeGreaterThanOrEqual(least);
+    }
     if (shots) {
       await commands.parkPointer();
       await page.screenshot({ path: `${shots}/pdf-card-phone-dark.png`, element: column() });
@@ -261,10 +268,10 @@ describe("a PDF in a reply", () => {
     const part = pdfPart(idFor(0), reportPdf(), "summary.pdf");
     show(question(), reply("I wrote up the quarter.", [part]));
     await firstPage("summary.pdf");
-    const card = document.querySelector<HTMLElement>(".pdf-card")!;
-    // No title of its own: the file name is shown once.
-    expect(card.querySelector(".pdf-card-title")).toHaveTextContent("summary.pdf");
-    expect(card.querySelector(".pdf-card-name")).toBeNull();
+    const card = document.querySelector<HTMLElement>(".file-row")!;
+    // No title of its own: the file name is the title.
+    expect(card.querySelector(".file-title")).toHaveTextContent("summary.pdf");
+    expect(card.querySelector(".file-title")).not.toHaveAttribute("title");
   });
 
   it("opens from the console's durable copy while the agent is stopped", async () => {
@@ -352,14 +359,17 @@ describe("a PDF in a reply", () => {
   it.each([
     ["locked", lockedPdf],
     ["damaged", damagedPdf],
-  ] as const)("shows a %s PDF as the plain file card, without an error box", async (label, make) => {
+  ] as const)("shows a %s PDF as the plain file row, without an error box", async (label, make) => {
     if (shots && label === "locked") await commands.prepareCapabilityScreenshots(true);
     await page.viewport(1440, 1000);
     const part = pdfPart(idFor(0), make(), `${label}.pdf`);
     show(question(), reply(`Here it is:\n\n![Contract](reply-part:${part.id})`, [part]));
     const card = await screen.findByRole("region", { name: `File attachment: ${label}.pdf` }, { timeout: 20_000 });
     expect(within(card).getByRole("button", { name: `Download ${label}.pdf` })).toBeVisible();
-    expect(document.querySelector(".pdf-card")).toBeNull();
+    // A blank sheet and Download alone: no page, no Open, no page count.
+    expect(card.querySelector(".file-sheet.is-blank")).not.toBeNull();
+    expect(within(card).getAllByRole("button")).toHaveLength(1);
+    expect(card.querySelector(".file-meta")).toHaveTextContent(/^PDF · \d+ (B|KB)$/u);
     expect(screen.queryByRole("alert")).toBeNull();
     if (shots && label === "locked") {
       await commands.parkPointer();
@@ -378,21 +388,26 @@ describe("a PDF in a reply", () => {
   });
 });
 
-/** The card's own lines and buttons: every text line at least a line high, and the buttons at the bottom of page 1. */
-function expectCardLaidOut(card: HTMLElement, actionsAtBottom = true) {
-  for (const selector of [".pdf-card-title", ".pdf-card-name", ".pdf-card-meta"]) {
-    const line = card.querySelector<HTMLElement>(selector);
-    if (line === null) continue;
+const middle = (box: DOMRect) => box.top + box.height / 2;
+
+/** The row's own lines and marks: every text line at least a line high, the copy and the marks centred on page 1, nothing over anything else. */
+function expectRowLaidOut(row: HTMLElement) {
+  for (const selector of [".file-title", ".file-meta"]) {
+    const line = row.querySelector<HTMLElement>(selector)!;
     const lineHeight = parseFloat(getComputedStyle(line).lineHeight);
     expect(line.getBoundingClientRect().height, selector).toBeGreaterThanOrEqual(lineHeight - 0.5);
   }
-  const pageBox = card.querySelector(".pdf-card-page")!.getBoundingClientRect();
-  const actions = card.querySelector(".pdf-card-actions")!.getBoundingClientRect();
-  expect(actions.top).toBeGreaterThan(card.querySelector(".pdf-card-meta")!.getBoundingClientRect().bottom - 1);
-  if (actionsAtBottom) expect(Math.abs(actions.bottom - pageBox.bottom)).toBeLessThanOrEqual(2);
+  const sheet = row.querySelector(".file-sheet")!.getBoundingClientRect();
+  const copy = row.querySelector(".file-copy")!.getBoundingClientRect();
+  const actions = row.querySelector(".file-actions")!.getBoundingClientRect();
+  expect(Math.abs(middle(copy) - middle(sheet))).toBeLessThanOrEqual(1);
+  expect(Math.abs(middle(actions) - middle(sheet))).toBeLessThanOrEqual(1);
+  expect(copy.left).toBeGreaterThan(sheet.right);
+  expect(actions.left).toBeGreaterThanOrEqual(copy.right - 0.5);
+  expect(actions.right).toBeLessThanOrEqual(row.getBoundingClientRect().right + 0.5);
 }
 
-describe("the card's layout", () => {
+describe("the row's layout", () => {
   const upload = (bytes: Uint8Array): WebAttachment => {
     files.set("/api/v1/uploads/upload-1/content", { bytes, integrityId: "" });
     return {
@@ -403,7 +418,7 @@ describe("the card's layout", () => {
   };
   const placements = ["in an answer", "below an answer", "sent", "in Lean"] as const;
   it.each([1440, 390].flatMap((width) => placements.map((placement) => [placement, width] as const)))(
-    "keeps every line whole and the buttons at the bottom %s at %ipx", async (placement, width) => {
+    "keeps every line whole and the marks beside it %s at %ipx", async (placement, width) => {
       await page.viewport(width, 900);
       if (placement === "in Lean") {
         localStorage.setItem(DATA_MODE_STORAGE_KEY, "lean");
@@ -416,25 +431,43 @@ describe("the card's layout", () => {
       else show(question(), reply(`Here it is:\n\n![Quarterly report](reply-part:${part.id})`, [part]));
       if (placement === "in Lean") await screen.findByRole("button", { name: /^Show page 1 of Quarterly report/u });
       else await firstPage(placement === "sent" ? "q3-report.pdf" : placement === "below an answer" ? "report.pdf" : "Quarterly report");
-      expectCardLaidOut(document.querySelector<HTMLElement>(".pdf-card")!);
+      expectRowLaidOut(document.querySelector<HTMLElement>(".file-row")!);
     },
   );
 
-  it("keeps the lines whole with a long wrapping title and a download status at 390px", async () => {
-    await page.viewport(390, 900);
+  it("keeps its height when page 1 arrives", async () => {
+    localStorage.setItem(DATA_MODE_STORAGE_KEY, "lean");
+    resetDataModeSession();
+    const part = pdfPart(idFor(0), reportPdf());
+    show(question(), reply(`![Quarterly report](reply-part:${part.id})`, [part]));
+    const tap = await screen.findByRole("button", { name: /^Show page 1 of Quarterly report/u });
+    const row = tap.closest<HTMLElement>(".file-row")!;
+    const waiting = row.getBoundingClientRect().height;
+    tap.click();
+    await firstPage("Quarterly report");
+    expect(row.getBoundingClientRect().height).toBe(waiting);
+  });
+
+  it("wraps a long title at 320px, and a download leaves nothing under the row", async () => {
+    await page.viewport(320, 900);
     const part = pdfPart(idFor(0), reportPdf(), "quarterly-search-performance-report-for-the-northwind-example-team.pdf");
     const title = "Quarterly search performance report for the whole example team, with appendices";
     show(question(), reply(`![${title}](reply-part:${part.id})`, [part]));
     await firstPage(title);
-    const card = document.querySelector<HTMLElement>(".pdf-card")!;
-    const heading = card.querySelector<HTMLElement>(".pdf-card-title")!;
+    const card = document.querySelector<HTMLElement>(".file-row")!;
+    const heading = card.querySelector<HTMLElement>(".file-title")!;
     expect(heading.getBoundingClientRect().height).toBeGreaterThan(parseFloat(getComputedStyle(heading).lineHeight) * 1.5);
+    const atRest = card.getBoundingClientRect().height;
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
     await userEvent.click(within(card).getByRole("button", { name: /^Download /u }));
-    await waitFor(() => expect(card.querySelector(".pdf-card-status")).toHaveTextContent(/Download started/u));
-    expectCardLaidOut(card, false);
-    expect(card.querySelector(".pdf-card-status")!.getBoundingClientRect().height).toBeGreaterThan(10);
-    expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(390);
+    // Told to a screen reader and shown as a tick in the mark, not as a line that pushes the row.
+    const status = within(card).getByRole("status");
+    await waitFor(() => expect(status).toHaveTextContent(/Download started/u));
+    expect(status).toHaveClass("sr-only");
+    expect(card.querySelector(".file-action.is-done")).not.toBeNull();
+    expect(card.getBoundingClientRect().height).toBe(atRest);
+    expectRowLaidOut(card);
+    expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(320);
     expect(column().scrollWidth).toBeLessThanOrEqual(column().clientWidth);
   });
 });
@@ -446,11 +479,11 @@ describe("a very long page", () => {
     const part = pdfPart(idFor(0), receiptPdf(), "receipt.pdf");
     show(question(), reply(`Your receipt:\n\n![Receipt](reply-part:${part.id})`, [part]));
     const image = await firstPage("Receipt");
-    const card = image.closest<HTMLElement>(".pdf-card")!;
+    const card = image.closest<HTMLElement>(".file-row")!;
     expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(270);
     expect(getComputedStyle(image).objectFit).toBe("cover");
     expect(getComputedStyle(image).objectPosition).toMatch(/^50% 0(%|px)$/u);
-    expectCardLaidOut(card);
+    expectRowLaidOut(card);
     if (shots) {
       await commands.parkPointer();
       await page.screenshot({ path: `${shots}/pdf-card-receipt-desktop-light.png`, element: column() });
@@ -480,7 +513,7 @@ describe("a PDF a person sent", () => {
     files.set("/api/v1/uploads/upload-1/content", { bytes, integrityId: "" });
     show(question([upload]), reply("Thanks, I have read it.", []));
     const image = await firstPage("q3-report.pdf");
-    const card = image.closest<HTMLElement>(".pdf-card")!;
+    const card = image.closest<HTMLElement>(".file-row")!;
     expect(within(card).getByText(`PDF · 12 pages · ${pdfSizeLabel(bytes.byteLength)}`)).toBeVisible();
     const download = within(card).getByRole("link", { name: "Download q3-report.pdf" });
     expect(download).toHaveAttribute("href", "/api/v1/uploads/upload-1/content");
@@ -552,8 +585,8 @@ describe("the reader", () => {
     // The page that cannot be drawn says so; the others say nothing.
     await waitFor(() => expect(within(pages[2]!).getByRole("note")).toHaveTextContent("Couldn’t draw this page."), { timeout: 20_000 });
     expect(dialog.querySelectorAll(".pdf-page-failed")).toHaveLength(1);
-    // The card stays a PDF card.
-    expect(document.querySelector(".pdf-card")).not.toBeNull();
+    // The row stays a PDF's, with its page.
+    expect(document.querySelector(".file-row > .file-sheet.is-page")).not.toBeNull();
   });
 
   it("turns a rotated page's text with its drawing", async () => {
