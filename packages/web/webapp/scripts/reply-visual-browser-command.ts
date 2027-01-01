@@ -354,10 +354,10 @@ export const replyVisualTrees: BrowserCommand<[]> = async (context) => {
  * Sound in a visual. `navigator.audioSession` exists only in Safari; this
  * gives it to every visual frame whose part id starts with `sound-`, before
  * the frame script runs, and records what happens to media elements and
- * AudioContexts in every visual frame. Installed once; frames of other ids
+ * AudioContexts in every visual frame. Installed once per page; frames of other ids
  * only gain the record.
  */
-let soundEmulated = false;
+const soundRecorded = new WeakSet<object>();
 const SOUND_RECORD = `(() => {
   if (!/\\/(?:reply-attachments|uploads)\\/[^/]+\\/visual$/.test(location.pathname)) return;
   const log = [];
@@ -389,8 +389,8 @@ const SOUND_RECORD = `(() => {
 
 export const recordVisualSound: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  if (soundEmulated) return;
-  soundEmulated = true;
+  if (soundRecorded.has(context.page)) return;
+  soundRecorded.add(context.page);
   await context.page.addInitScript(SOUND_RECORD);
 };
 
@@ -404,8 +404,8 @@ const visualFrame = (context: Parameters<BrowserCommand<[]>>[0], id: string, nth
 };
 
 /** A real click on a button inside one visual: a tap, with the user activation it brings. */
-export const tapInReplyVisual: BrowserCommand<[id: string, name: string]> = async (context, id, name) => {
-  await visualFrame(context, id).getByRole("button", { name, exact: true }).click();
+export const tapInReplyVisual: BrowserCommand<[id: string, name: string, nth?: number]> = async (context, id, name, nth = 0) => {
+  await visualFrame(context, id, nth).getByRole("button", { name, exact: true }).click();
 };
 
 export interface VisualSoundReport {
@@ -417,20 +417,16 @@ export interface VisualSoundReport {
   readonly nativeResume: boolean;
   /** What the page wrote into `#out`. */
   readonly out: string;
-  /** Whether the frame may keep the screen on, where the browser can say (`document.featurePolicy`). */
-  readonly wakeLock: boolean | null;
 }
 
 export const visualSound: BrowserCommand<[id: string, nth?: number]> = async (context, id, nth = 0) =>
   await visualFrame(context, id, nth).evaluate(`(() => {
     const record = window.__monoSound || { log: [], media: [] };
-    const policy = document.featurePolicy;
     return {
       log: [...record.log],
       paused: record.media.map((element) => element.paused),
       audioSession: "audioSession" in navigator,
       nativeResume: String(AudioContext.prototype.resume) === "function resume() { [native code] }",
       out: (document.getElementById("out") || {}).textContent || "",
-      wakeLock: policy && typeof policy.allowsFeature === "function" ? policy.allowsFeature("screen-wake-lock") : null,
     };
   })()`) as VisualSoundReport;

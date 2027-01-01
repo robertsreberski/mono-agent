@@ -90,14 +90,13 @@ declare module "@vitest/browser/context" {
       readonly violations: readonly string[];
     }>;
     recordVisualSound(): Promise<void>;
-    tapInReplyVisual(id: string, name: string): Promise<void>;
+    tapInReplyVisual(id: string, name: string, nth?: number): Promise<void>;
     visualSound(id: string, nth?: number): Promise<{
       readonly log: readonly string[];
       readonly paused: readonly boolean[];
       readonly audioSession: boolean;
       readonly nativeResume: boolean;
       readonly out: string;
-      readonly wakeLock: boolean | null;
     }>;
     focusInsideReplyVisual(): Promise<{ readonly tag: string; readonly left: number; readonly right: number; readonly top: number; readonly padding: string }>;
   }
@@ -1100,20 +1099,25 @@ describe("sound and the screen", () => {
   });
 
   it("lets a page keep the screen on, in the answer and expanded", async () => {
-    const part = visualPart("screen-awake", COUNTER);
-    await commands.routeReplyVisuals({ pages: { [part.id]: COUNTER } });
+    const TIMER = "<button type=\"button\">Start</button><p id=\"out\"></p><script>document.querySelector(\"button\").onclick = () => navigator.wakeLock.request(\"screen\").then((lock) => { out.textContent = lock.type; }, (error) => { out.textContent = error.message; });</script>";
+    const part = visualPart("screen-awake", TIMER);
+    await commands.routeReplyVisuals({ pages: { [part.id]: TIMER } });
     show(reply(`![Timer](reply-part:${part.id})`, [part]));
     await waitForReady(1);
+    // Chromium's headless shell refuses the lock to every page, after the frame's policy let it ask.
+    const granted = server.browser === "chromium" ? /^(?:screen|Wake Lock permission request denied)$/u : /^screen$/u;
+    const keepsScreenOn = async (nth: number) => {
+      await commands.tapInReplyVisual(part.id, "Start", nth);
+      await waitFor(async () => expect((await commands.visualSound(part.id, nth)).out).toMatch(granted), { timeout: 5_000 });
+    };
+    await keepsScreenOn(0);
     screen.getByRole("button", { name: "Expand Timer" }).click();
     const frames = await waitForReady(2);
+    await keepsScreenOn(1);
     for (const frame of frames) {
       expect(frame.getAttribute("allow")).toBe("screen-wake-lock *");
       // The sandbox stays exactly as it was.
       expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-    }
-    for (const nth of [0, 1]) {
-      const { wakeLock } = await commands.visualSound(part.id, nth);
-      if (wakeLock !== null) expect(wakeLock).toBe(true);
     }
   });
 });
