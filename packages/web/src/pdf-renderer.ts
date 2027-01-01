@@ -37,7 +37,8 @@ export function boundedPng(data: Buffer, pixels: number = PDF_LIMITS.imagePixels
  * left and breaks in the middle of the lowest quiet run that fits each PDF
  * page (never closer than 40 px to the last break). A new page starts only
  * when less than a fifth of a page is left or no quiet run fits; a whole page
- * with no quiet run breaks where the paper ends.
+ * with no quiet run breaks where the paper ends. When the rest fits but its
+ * caption does not, a last fifth of a page at most moves on with the caption.
  */
 export function pdfDrawingPieces(input: {
   readonly total: number; readonly scale: number; readonly quiet: readonly PdfQuietRun[];
@@ -60,7 +61,17 @@ export function pdfDrawingPieces(input: {
   const pieces: Array<{ from: number; to: number; newPage: boolean }> = [];
   let space = input.space; let newPage = false;
   for (let from = 0; from < total;) {
-    if ((total - from) * scale <= space) { pieces.push({ from, to: total, newPage }); break; }
+    const rest = (total - from) * scale;
+    if (rest + tail <= space) { pieces.push({ from, to: total, newPage }); break; }
+    if (rest <= space) {
+      // The rest fits, its caption does not: keep them together if a short last part can move on.
+      // Not in the quiet rows the drawing ends with: something must move on with the caption.
+      const last = quiet.at(-1);
+      const to = breakAt(from, (last !== undefined && last[1] >= total ? last[0] : total) - 1);
+      if (to === undefined || (total - to) * scale > pageSpace / 5) { pieces.push({ from, to: total, newPage }); break; }
+      pieces.push({ from, to, newPage });
+      from = to; space = pageSpace; newPage = true; continue;
+    }
     const limit = from + Math.floor(space / scale);
     const to = space < pageSpace / 5 ? undefined : breakAt(from, limit);
     if (to === undefined && !atTop(space)) { space = pageSpace; newPage = true; continue; }

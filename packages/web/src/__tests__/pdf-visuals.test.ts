@@ -79,7 +79,8 @@ class FakeBrowser implements PdfBrowser {
   disposed = false;
   private readonly listeners: Array<(event: PdfBrowserEvent) => void> = [];
   private next = 0;
-  constructor(private readonly draw: (expression: string) => Promise<unknown>) {}
+  /** `busy` marks the page's CSS rows that are not one colour; every row is quiet by default. */
+  constructor(private readonly draw: (expression: string) => Promise<unknown>, private readonly busy: (cssRow: number) => boolean = () => false) {}
   onEvent(listener: (event: PdfBrowserEvent) => void) { this.listeners.push(listener); return () => undefined; }
   emit(event: PdfBrowserEvent) { for (const listener of [...this.listeners]) listener(event); }
   kill() { this.killed = true; }
@@ -101,8 +102,8 @@ class FakeBrowser implements PdfBrowser {
         return { result: { value: await this.draw(expression) } } as T;
       }
       case "Page.captureScreenshot": {
-        const clip = params.clip as { width: number; height: number };
-        return { data: stripedPng(Math.round(clip.width * 2), Math.round(clip.height * 2), () => false).toString("base64") } as T;
+        const clip = params.clip as { y: number; width: number; height: number };
+        return { data: stripedPng(Math.round(clip.width * 2), Math.round(clip.height * 2), (row) => this.busy(clip.y + Math.floor(row / 2))).toString("base64") } as T;
       }
       default: return {} as T;
     }
@@ -151,6 +152,40 @@ describe("drawing with a browser", () => {
     expect(browsers[0]!.disposed).toBe(true);
     // Every request is intercepted, browser-wide, before any page opens.
     expect(browsers[0]!.calls.indexOf("Fetch.enable")).toBeLessThan(browsers[0]!.calls.indexOf("Target.createTarget"));
+  });
+
+  it("takes a page to its full height up to 16,000 px, ends a longer one on a quiet row, and still draws what follows", async () => {
+    // Content rows with a quiet 20 px gap every 100 px.
+    const busy = (row: number): boolean => row % 100 < 80;
+    const heights = [9_000, 20_000];
+    const launch = vi.fn(async () => new FakeBrowser(async (expression) => {
+      if (!expression.startsWith("monoPdfExport.page")) return { x: 0, y: 0, width: 300, height: 100 };
+      // The drawing page grows its frame to the page's height, at most 16,000 px, and says what the page reported.
+      const reported = heights.shift()!;
+      return { x: 0, y: 0, width: 640, height: Math.min(PDF_LIMITS.pageHeight, reported), reported };
+    }, busy));
+    const browsers: FakeBrowser[] = [];
+    const pictures = await drawPdfPictures([page("tall"), page("taller"), diagram(0)],
+      options({ launch: async (...args) => { const browser = await launch(...args); browsers.push(browser); return browser; } }));
+    const [tall, taller, drawn] = pictures;
+    // Past the console's 4,000 px guard, all of it: strips of 3,000 px reaching 2 px into the next.
+    expect(tall).toMatchObject({ width: 640, height: 9_000 });
+    expect(tall && "strips" in tall && tall.strips.map((strip) => [strip.top, strip.height])).toEqual([
+      [0, 3_002], [3_000, 3_002], [6_000, 3_000]]);
+    expect(tall && "cut" in tall).toBe(false);
+    expect(tall && "quiet" in tall && tall.quiet).toHaveLength(90);
+    // Past 16,000 px it is marked cut and ends on the last quiet row, not through a line.
+    expect(taller).toMatchObject({ height: 15_981, cut: true });
+    expect(taller && "quiet" in taller && taller.quiet!.every(([start]) => start < 15_981)).toBe(true);
+    // Both fit the export's pixel limit, and the diagram after them is drawn.
+    expect(drawn).toMatchObject({ key: "0:diagram:0", width: 300 });
+    // A page waits 500 ms for quiet and at most 3 s for one that keeps changing.
+    expect(browsers[0]!.expressions.filter((expression) => expression.startsWith("monoPdfExport.page")))
+      .toEqual([`monoPdfExport.page("/visual/0", 500, ${PDF_LIMITS.drawQuietMs})`, `monoPdfExport.page("/visual/1", 500, ${PDF_LIMITS.drawQuietMs})`]);
+    expect(PDF_LIMITS.drawQuietMs).toBe(3_000);
+    // The pixel limits: one strip in one PNG, and one 16,000 px page beside ten of 4,000 px.
+    expect(1_280 * 2 * (PDF_LIMITS.stripHeight + PDF_STRIP_OVERLAP)).toBeLessThanOrEqual(PDF_LIMITS.drawnImagePixels);
+    expect(1_280 * 2 * (PDF_LIMITS.pageHeight + 10 * 4_000)).toBeLessThan(PDF_LIMITS.drawnPixels);
   });
 
   it("kills the browser when an item takes too long, names it, and draws the rest in a fresh one", async () => {

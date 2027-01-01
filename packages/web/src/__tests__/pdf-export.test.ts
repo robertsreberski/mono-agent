@@ -455,6 +455,15 @@ describe("drawn pages, diagrams and images", () => {
     expect(pdfDrawingPieces({ total: 900, scale, quiet, space: 300, pageSpace, tail: 20, flows: true })).toEqual([{ from: 0, to: 900, newPage: true }]);
     expect(pdfDrawingPieces({ total: 500, scale, quiet, space: 300, pageSpace, tail: 20, flows: false })).toEqual([{ from: 0, to: 500, newPage: true }]);
     expect(pdfDrawingPieces({ total: 200, scale, quiet, space: 300, pageSpace, tail: 20, flows: true })).toEqual([{ from: 0, to: 200, newPage: false }]);
+    // The rest fits but its caption does not: a short last part moves on with the caption,
+    // never just the quiet rows the page ends with; a long one stays and the caption follows alone.
+    const below = (total: number) => quiet.filter(([start]) => start < total);
+    expect(pdfDrawingPieces({ total: 950, scale, quiet: below(950), space: pageSpace, pageSpace, tail: 20, flows: true }))
+      .toEqual([{ from: 0, to: 890, newPage: false }, { from: 890, to: 950, newPage: true }]);
+    expect(pdfDrawingPieces({ total: 950, scale, quiet: [...below(950), [930, 950]], space: pageSpace, pageSpace, tail: 20, flows: true }))
+      .toEqual([{ from: 0, to: 890, newPage: false }, { from: 890, to: 950, newPage: true }]);
+    expect(pdfDrawingPieces({ total: 950, scale, quiet: [[100, 120]], space: pageSpace, pageSpace, tail: 20, flows: true }))
+      .toEqual([{ from: 0, to: 950, newPage: false }]);
   });
 
   it("says where a page past 16,000 px stops", async () => {
