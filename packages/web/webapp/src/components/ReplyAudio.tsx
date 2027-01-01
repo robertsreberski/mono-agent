@@ -109,10 +109,6 @@ export function ReplyAudio({ part, title, file }: {
 
   /** The whole file as a Blob: there is no copy to point at, or pointing at it failed. */
   const playBytes = (media: HTMLAudioElement) => {
-    if (media.canPlayType(part.mediaType) === "") {
-      cannotPlay();
-      return;
-    }
     const at = media.currentTime;
     if (media.getAttribute("src")) {
       // The address failed. It is put down, which also withdraws the request
@@ -178,6 +174,11 @@ export function ReplyAudio({ part, title, file }: {
       return;
     }
     setProblem(undefined);
+    // Known before anything is fetched.
+    if (media.canPlayType(part.mediaType) === "") {
+      cannotPlay();
+      return;
+    }
     setPhase("loading");
     if (!media.getAttribute("src") && file.storedCopy !== undefined) {
       media.src = file.storedCopy;

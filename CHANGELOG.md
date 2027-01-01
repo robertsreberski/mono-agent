@@ -24,8 +24,8 @@
   fetched before the press, one file plays at a time, and it stops when you
   leave the conversation. The console keeps its own copy of MP3, M4A, AAC,
   WAV, Ogg, WebM and FLAC files up to 20 MiB and serves it in ranges. Agents
-  now name `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, `.opus` and `.flac` files
-  as audio; a `.webm` file plays when the agent names it `audio/webm`.
+  now name `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, `.oga`, `.opus` and `.flac`
+  files as audio; a `.webm` file plays when the agent names it `audio/webm`.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

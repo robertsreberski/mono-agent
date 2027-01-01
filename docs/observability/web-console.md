@@ -2454,8 +2454,8 @@ An audio file an answer places on a line of its own, or an agent's audio
 gathered below an answer, is a [file row](#file-rows) whose sheet is **Play**:
 the title over `Audio · 4 MB`, and Download at the end. Nothing is fetched
 before you press Play, in Lean data mode or otherwise. Inside a sentence or a
-table cell it is its underlined title, which downloads it. Audio you send is
-a voice note, as before.
+table cell it is its underlined title, which downloads it. A recording you
+send is a voice note and an audio file you send is a download, as before.
 
 - **Playing.** One press starts it, and the row's second line becomes the
   position: the time so far, a track and the length. Drag or press the track

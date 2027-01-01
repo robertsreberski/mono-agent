@@ -23,7 +23,8 @@ Raw measurements: ![Samples](tmp/samples.csv)
 
 In the web console, images and SVG appear in place, HTML opens as a live visual,
 PDFs open in a reader, audio files (`.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`,
-`.opus`, `.flac`) play in place, and other files become download cards. Telegram and Slack show the titles and
+`.oga`, `.opus`, `.flac`, and `.webm` named `audio/webm`) play in place, and
+other files become download cards. Telegram and Slack show the titles and
 upload the files as attachments.
 An empty title uses the file name. These rules also apply when a background
 job wakes the conversation. Native scheduled and webhook notifications carry

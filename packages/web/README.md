@@ -2220,7 +2220,8 @@ answer or uploaded, is drawn by pdf.js in the console from bytes it fetches
 (the service keeps a durable copy of an agent's PDF); pdf.js and its data are
 served from `/assets/pdf/`, outside the precache
 ([`webapp/src/pdf-reader.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/pdf-reader.ts)).
-An audio file, placed or gathered below the answer, is a file row that plays
+An agent's audio file, placed on a line of its own or gathered below the
+answer, is a file row that plays; inside a sentence it is a download
 ([`webapp/src/components/ReplyAudio.tsx`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/components/ReplyAudio.tsx)).
 The service keeps a durable copy of an agent's MP3, M4A, AAC, WAV, Ogg, WebM
 and FLAC files and tells open consoles with `message.changed`; the PWA takes

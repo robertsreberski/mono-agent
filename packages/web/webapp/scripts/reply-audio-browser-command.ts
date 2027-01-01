@@ -86,7 +86,7 @@ export interface AudioServerCheck {
   readonly length: number;
   /** Every answer the upload route gave the player: its status, type and range. */
   readonly answers: readonly { readonly status: number; readonly type: string | undefined; readonly range: string | undefined }[];
-  /** Where it played on from after skipping to the last seconds, or -1. */
+  /** Where it played on from after skipping to the last minutes, or -1. */
   readonly skippedTo: number;
   readonly violations: readonly string[];
 }
@@ -178,11 +178,12 @@ export const checkAudioServer: BrowserCommand<[bootstrap: object, detail: object
     };
     const played = await advancing(0);
     const { source, length } = await state();
-    // Skip to the last seconds, as End and an arrow do.
-    await tab.getByRole("slider", { name: `Seek ${title}`, exact: true }).focus();
-    await tab.keyboard.press("End");
-    await tab.keyboard.press("ArrowLeft");
-    const skipped = await advancing(length - 6);
+    // Skip to the last minutes with one tap. Not with End: that finishes it, and the track leaves.
+    const track = tab.getByRole("slider", { name: `Seek ${title}`, exact: true });
+    const line = await track.boundingBox();
+    if (line === null) throw new Error("The track is not on screen");
+    await track.tap({ position: { x: line.width * 0.95, y: line.height / 2 } });
+    const skipped = await advancing(length * 0.9);
     return {
       csp, controlled, played, source, length, answers, skippedTo: skipped ? (await state()).time : -1,
       // The console's schema library probes `new Function` and is refused; that is not the player.

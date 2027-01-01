@@ -440,17 +440,17 @@ describe("reply artifact publication", () => {
 
   it("infers new media types and sanitizes display names at Unicode boundaries", async () => {
     const workspace = await tempDir();
-    const files = ["anim.gif", "photo.WebP", "plot.svg", "page.html", "short.htm", "talk.MP3", "chime.wav", "memo.m4a", "quarterly report.txt", `Cafe\u0301\u202e\u2066-${"😀".repeat(58)}.txt`];
+    const files = ["anim.gif", "photo.WebP", "plot.svg", "page.html", "short.htm", "talk.MP3", "chime.wav", "memo.m4a", "a.aac", "b.ogg", "c.oga", "d.opus", "e.flac", "quarterly report.txt", `Cafe\u0301\u202e\u2066-${"😀".repeat(58)}.txt`];
     for (const [index, path] of files.entries()) await writeFile(join(workspace, path), String(index));
     const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
     const published = attachments(await reply(service, references(files)));
     expect(published.map((part) => part.mediaType)).toEqual([
-      "image/gif", "image/webp", "image/svg+xml", "text/html", "text/html", "audio/mpeg", "audio/wav", "audio/mp4", "text/plain", "text/plain",
+      "image/gif", "image/webp", "image/svg+xml", "text/html", "text/html", "audio/mpeg", "audio/wav", "audio/mp4", "audio/aac", "audio/ogg", "audio/ogg", "audio/ogg", "audio/flac", "text/plain", "text/plain",
     ]);
-    expect(published[8]?.name).toBe("quarterly report.txt");
-    expect(published[9]?.name.startsWith("Café-")).toBe(true);
-    expect(published[9]?.name).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069�]/u);
-    expect(Buffer.byteLength(published[9]!.name, "utf8")).toBeLessThanOrEqual(240);
+    expect(published[13]?.name).toBe("quarterly report.txt");
+    expect(published[14]?.name.startsWith("Café-")).toBe(true);
+    expect(published[14]?.name).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069�]/u);
+    expect(Buffer.byteLength(published[14]!.name, "utf8")).toBeLessThanOrEqual(240);
   });
 
   it("rejects oversized owner metadata before publishing an unreadable manifest", async () => {

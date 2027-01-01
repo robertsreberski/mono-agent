@@ -589,9 +589,9 @@ describe("an audio file in a reply", () => {
     expect(row.getBoundingClientRect().height).toBe(atRest);
   });
 
-  it("says in plain words when this browser cannot play it, without reading it, and keeps Download", async () => {
+  it.each([{ stored: false }, { stored: true }])("says in plain words when this browser cannot play it, without reading it, and keeps Download (stored: $stored)", async ({ stored }) => {
     await page.viewport(1440, 900);
-    const part = audioPart(0, 2, "voice.amr", { stored: false, mediaType: "audio/amr" });
+    const part = audioPart(0, 2, "voice.amr", { stored, mediaType: "audio/amr" });
     await show(question("Play me the memo."), reply(`![Voice memo](reply-part:${part.id})`, [part]));
     const row = rowOf("voice.amr");
     const status = within(row).getByRole("status");
@@ -607,6 +607,7 @@ describe("an audio file in a reply", () => {
     expect(plain.querySelector(".file-sheet.is-blank")).not.toBeNull();
     expect(within(plain).getByRole("button", { name: "Download voice.amr" })).toBeVisible();
     expect(requests).toEqual([]);
+    expect(await commands.replyAudioRequests()).toEqual([]);
   });
 
   it("says so when the console's copy is not audio this browser can play", async () => {
@@ -1011,8 +1012,8 @@ describe("the real console server", () => {
       expect(result.answers.length).toBeGreaterThan(0);
       expect(result.answers.every((answer) => answer.type === "audio/wav" && answer.status === 206
         && answer.range?.endsWith(`/${part.sizeBytes}`) === true)).toBe(true);
-      // End and an arrow reached the last seconds of the hour, and it played on from there.
-      expect(result.skippedTo).toBeGreaterThan(seconds - 6);
+      // One tap near the end of the track reached the last minutes of the hour, and it played on from there.
+      expect(result.skippedTo).toBeGreaterThan(seconds * 0.9);
     },
     120_000,
   );
