@@ -21,12 +21,12 @@ import { isDeepStrictEqual } from "node:util";
 import type { GeneratedFile } from "../setup/types.js";
 import { readVerifiedFile, secureFileReplace } from "../durable-state/secure-file-replace.js";
 
-export const PROJECT_SKILL_VERSION = "2.4.0";
+export const PROJECT_SKILL_VERSION = "2.5.0";
 // A bundle addition must not rewrite unchanged skills.
 const MEMORY_SKILL_VERSION = "2.0.0";
 const BROWSER_SKILL_VERSION = "2.2.0";
-// The bundle before the visuals guide last changed; only that guide is stale in it.
-const PREVIOUS_VISUALS_BUNDLE_VERSION = "2.3.0";
+// Bundles that differ from this one only in the visuals guide: only that guide is stale in them.
+const PREVIOUS_VISUALS_BUNDLE_VERSIONS: readonly string[] = ["2.3.0", "2.4.0"];
 export const PROJECT_SKILL_MANIFEST_PATH = "skills/.mono-agent-managed.json";
 
 const PROJECT_SKILL_NAMES = [
@@ -137,7 +137,7 @@ version: ${PROJECT_SKILL_VERSION}
 </script>
 \`\`\`
 
-5. **Design for 320 to 816px.** Three stats need \`--min: 96px\`. Use at most eight x labels, direct series labels, and 44px tap targets. Let the page be as tall as its content; avoid \`100vh\`.
+5. **Fill the width, from 320 to 816px.** The console already sets the space at the sides. Use 100% width: no \`max-width\`, centring or side padding on \`html\`, \`body\` or an outer wrapper. Cards inside keep their own padding. Three stats need \`--min: 96px\`. Use at most eight x labels, direct series labels, and 44px tap targets. Let the page be as tall as its content; avoid \`100vh\`.
 6. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
 7. **Make the first state the answer.** Let taps reveal detail, not the main result. Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
 8. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units. Pair colour with text or patterns.
@@ -259,7 +259,7 @@ export function managedProjectSkillFiles(): readonly GeneratedFile[] {
 
 function isCurrentSkillVersion(name: ProjectSkillName, version: string | undefined): boolean {
   return version === PROJECT_SKILL_VERSION
-    || ((version === BROWSER_SKILL_VERSION || version === PREVIOUS_VISUALS_BUNDLE_VERSION) && name !== "mono-agent-visuals")
+    || (version !== undefined && (version === BROWSER_SKILL_VERSION || PREVIOUS_VISUALS_BUNDLE_VERSIONS.includes(version)) && name !== "mono-agent-visuals")
     || (version === MEMORY_SKILL_VERSION && name === "mono-agent-memory");
 }
 
