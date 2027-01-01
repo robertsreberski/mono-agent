@@ -471,6 +471,8 @@ describe("an audio file in a reply", () => {
   it("plays from its bytes, still on one tap, when the console keeps no copy", async () => {
     await page.viewport(1440, 900);
     const part = audioPart(0, 2, "chime.wav", { stored: false });
+    let arrive!: () => void;
+    held.set(signedPath(part.id), new Promise((resolve) => { arrive = resolve; }));
     await show(question("Play me the chime."), reply(`![Door chime](reply-part:${part.id})`, [part]));
     const row = rowOf("chime.wav");
     const started = vi.fn();
@@ -479,6 +481,7 @@ describe("an audio file in a reply", () => {
     // Asked to play on the tap, with nothing to play yet.
     expect(started).toHaveBeenCalledTimes(1);
     expect(pause(row)).toHaveAttribute("aria-busy", "true");
+    arrive();
     await sounding(row);
     expect(media(row).src).toMatch(/^blob:/u);
     expect(requests).toEqual([signedPath(part.id)]);
