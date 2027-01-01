@@ -2410,8 +2410,8 @@ place stays a file row below the answer.
   (`min-height: 100vh`, `height: 100%`) settles at the height it has when it
   first lays out in a 160px frame, the same on every visit, Reload and palette
   change; what it lays out past that scrolls inside it. A page that grows again
-  each time its frame does, such as a chart that refits itself, stops being
-  followed after about 30 such steps in a row. A page made only of absolutely placed
+  each time its frame does, such as a chart that refits itself, is followed
+  more and more slowly after 30 such steps, so it cannot run away. A page made only of absolutely placed
   elements uses its scroll height. Nested pages follow the same rules.
 - **Loading.** A page loads as it comes within about 600px of the screen and
   stays hidden behind a pulsing box until it says it is ready. A palette change

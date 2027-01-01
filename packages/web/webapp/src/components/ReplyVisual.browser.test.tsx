@@ -953,19 +953,42 @@ describe("pages of any height", () => {
     }, { timeout: 15_000, interval: 250 });
   }, 30_000);
 
-  it("stops following a page that answers every new frame height by growing again", async () => {
-    const refit = (wait: string) => "<div id=\"chart\" style=\"height:100px\"></div><script>const refit = () => { "
-      + `${wait}(() => { document.getElementById("chart").style.height = \`\${innerHeight + 20}px\`; }, 100); }; addEventListener("resize", refit); refit();</script>`;
-    const pages = [refit("requestAnimationFrame"), refit("setTimeout")];
+  it("all but stops following a page that answers every new frame height by growing again", async () => {
+    // A chart that refits itself to its frame: at once, debounced, slowly, and overshooting then settling back.
+    const refit = (next: string, height: string) => "<div id=\"chart\" style=\"height:100px\"></div><script>let timer = 0, turn = 0; const refit = () => { "
+      + `clearTimeout(timer); timer = ${next}(() => { turn += 1; document.getElementById("chart").style.height = (${height}) + "px"; }, NEXT); }; addEventListener("resize", refit); refit();</script>`;
+    const pages = [
+      refit("requestAnimationFrame", "innerHeight + 20").replace(", NEXT", ""),
+      refit("setTimeout", "innerHeight + 20").replace("NEXT", "100"),
+      refit("setTimeout", "innerHeight + 20").replace("NEXT", "600"),
+      refit("setTimeout", "innerHeight + (turn % 2 ? 92 : -28)").replace("NEXT", "100"),
+    ];
     await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
     show(reply(pages.map((_, index) => `![Chart ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
+    await waitForReady(4);
+    await new Promise((settle) => setTimeout(settle, 24_000));
+    const before = readyFrames().map((frame) => frame.clientHeight);
+    await new Promise((settle) => setTimeout(settle, 4_000));
+    // Left alone they would add over 100 px in these four seconds, and never end.
+    const after = readyFrames().map((frame) => frame.clientHeight);
+    expect(after.every((height, index) => height - before[index]! <= 100)).toBe(true);
+    expect(Math.max(...after.slice(0, 3))).toBeLessThan(1_500);
+    expect(after[3]).toBeLessThan(3_500);
+  }, 45_000);
+
+  it("still takes what a page adds after a long run of growth, by itself or at a tap", async () => {
+    const rows = (then: string) => "<div id=\"rows\"></div><details id=\"more\"><summary>More</summary><div style=\"height:600px\">Detail</div></details><p id=\"end\">End</p>"
+      + "<script>let count = 0; const add = (height) => { const row = document.createElement(\"div\"); row.style.height = `${height}px`; document.getElementById(\"rows\").append(row); }; "
+      + `const timer = setInterval(() => { add(30); count += 1; if (count === 40) { clearInterval(timer); setTimeout(() => { ${then} document.title = "done"; }, 900); } }, 100);</script>`;
+    const pages = [rows("add(700);"), rows("dispatchEvent(new PointerEvent(\"pointerdown\")); document.getElementById(\"more\").open = true;")];
+    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
+    show(reply(pages.map((_, index) => `![Rows ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
     await waitForReady(2);
-    // Thirty steps and the last report take about five seconds; left alone it would go on.
-    await new Promise((settle) => setTimeout(settle, 8_000));
-    const heights = readyFrames().map((frame) => frame.clientHeight);
-    await new Promise((settle) => setTimeout(settle, 2_000));
-    expect(readyFrames().map((frame) => frame.clientHeight)).toEqual(heights);
-    expect(Math.max(...heights)).toBeLessThan(1_500);
+    await waitFor(async () => {
+      const ends = await commands.reachEndOfReplyVisuals();
+      expect(ends.map((end) => end.viewport > 1_800)).toEqual([true, true]);
+      expect(ends.map((end) => end.scrollHeight - end.viewport)).toEqual([0, 0]);
+    }, { timeout: 15_000, interval: 250 });
   }, 30_000);
 });
 

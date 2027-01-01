@@ -140,13 +140,18 @@ html { padding: 4px; overflow-y: hidden; }
  * past the frame or nothing is in flow. A change that comes only from the
  * frame's own new height, at the same width, is a page following the viewport
  * (`100vh`, `height: 100%`), not content, and is not reported: the frame would
- * otherwise grow with every report. There is no maximum: the frame takes the
- * page's whole height. Only a page that answers every new frame height by
- * growing again, a moment later (a chart that refits itself to its frame),
- * would grow for ever: after `ECHO_LIMIT` such steps in a row the frame waits.
- * A page growing by itself (an animation, rows arriving) goes on and is
- * followed again; the other stops with the frame. A run of steps ends with one
- * report once it is quiet, so a growth absorbed on the way is not lost.
+ * otherwise grow with every report.
+ *
+ * There is no maximum: the frame takes the page's whole height. A page that
+ * answers every new frame height by growing again a moment later (a chart that
+ * refits itself to its frame) would grow for ever, so growths that follow a
+ * move of the frame are counted, and past the first 30 each waits longer
+ * than the one before. Nothing is refused, only put off: a page that is merely
+ * long gets its height, and one that feeds on its frame soon all but stops. A
+ * page that goes on growing while its frame holds still grows by itself (rows
+ * arriving, an animation) and is followed at once again; a tap or a key brings
+ * it up to date. A growth put off is announced as "held", for the PDF export,
+ * which has its own limits and takes it straight away.
  *
  * Until the first height has settled, and while a reported growth waits for
  * the frame to follow, the page does not scroll, so no scrollbar flashes and
@@ -190,43 +195,72 @@ export const VISUAL_FRAME_JS = `(() => {
     return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
   };
   let settled = false;
-  // Steps of growth in a row, each within ECHO_MS of the frame following the last.
-  const ECHO_MS = 500;
-  const ECHO_LIMIT = 30;
-  let followedAt = -Infinity;
-  let echoes = 0;
+  let steps = 30;
+  let taken = 0;
+  let moved = false;
+  let heldSince = 0;
+  let held = 0;
   let quiet = 0;
   let caughtUp = false;
   const overflows = () => root.scrollHeight > root.clientHeight + 1;
-  const catchUp = () => {
-    clearTimeout(quiet);
-    if (caughtUp || echoes === 0) return;
-    quiet = setTimeout(() => {
-      root.style.overflowY = "";
-      const height = measure();
-      if (height > innerHeight) {
-        caughtUp = true;
-        lastHeight = height;
-        send({ type: "size", height });
-      }
-      setTimeout(scrollWhenNeeded, 300);
-    }, ECHO_MS);
-  };
   const scrollWhenNeeded = () => { root.style.overflowY = settled || overflows() ? "auto" : ""; };
+  const letGo = () => {
+    clearTimeout(held);
+    heldSince = 0;
+  };
+  const report = () => {
+    letGo();
+    root.style.overflowY = "";
+    lastHeight = measure();
+    send({ type: "size", height: lastHeight });
+    setTimeout(scrollWhenNeeded, 300);
+  };
+  // True when this growth has to wait for its report.
+  const holdBack = () => {
+    const now = performance.now();
+    if (heldSince > 0) {
+      if (now - heldSince <= 1000) return true;
+      // Still growing, and the frame has not moved: the page grows by itself.
+      letGo();
+      taken = 0;
+      steps = Math.min(steps * 4, 2000);
+      return false;
+    }
+    if (!moved) return false;
+    moved = false;
+    taken += 1;
+    if (taken <= steps) return false;
+    heldSince = now;
+    held = setTimeout(report, Math.min(600000, 1500 * 2 ** (taken - steps - 1)));
+    return true;
+  };
+  for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {
+    taken = Math.min(taken, steps - 5);
+    if (heldSince > 0) report();
+  }, true);
   const check = () => {
     const width = innerWidth;
     const viewport = innerHeight;
     if (width === lastWidth && viewport !== lastViewport) {
       // The frame followed a report: the first height has settled.
       if (lastHeight >= 0) settled = true;
-      followedAt = performance.now();
+      moved = true;
       lastViewport = viewport;
       root.style.overflowY = "";
       lastHeight = measure();
       scrollWhenNeeded();
-      catchUp();
+      if (viewport >= lastHeight) letGo();
+      // A growth in the same moment as the frame's move was taken for the
+      // frame's. After a run of growths, look once more when it is quiet.
+      clearTimeout(quiet);
+      if (taken > 0 && !caughtUp) quiet = setTimeout(() => {
+        if (heldSince > 0 || measure() <= innerHeight) return;
+        caughtUp = true;
+        report();
+      }, 500);
       return;
     }
+    const turned = width !== lastWidth;
     lastWidth = width;
     lastViewport = viewport;
     // Measured without a scrollbar, so the width it is measured at is the page's.
@@ -236,12 +270,12 @@ export const VISUAL_FRAME_JS = `(() => {
       scrollWhenNeeded();
       return;
     }
-    if (height <= viewport || performance.now() - followedAt > ECHO_MS) {
-      echoes = 0;
-      caughtUp = false;
-    } else echoes += 1;
-    catchUp();
-    if (echoes > ECHO_LIMIT) {
+    clearTimeout(quiet);
+    caughtUp = false;
+    if (height <= viewport || turned) letGo();
+    else if (holdBack()) {
+      lastHeight = height;
+      send({ type: "held", height });
       scrollWhenNeeded();
       return;
     }

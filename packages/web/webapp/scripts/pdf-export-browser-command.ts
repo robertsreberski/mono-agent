@@ -104,6 +104,9 @@ try {
     // A clock that never stops changing the page's height.
     const ticking = "<p id=\"clock\">0</p><script>let tick = 0; setInterval(() => { tick += 1; "
       + "document.getElementById(\"clock\").style.height = `${20 + (tick % 40)}px`; }, 40);</script>";
+    // Rows that keep arriving for two seconds: the last ones belong on paper too.
+    const arriving = "<div id=\"rows\"></div><script>let count = 0; const timer = setInterval(() => { count += 1; if (count === 34) clearInterval(timer); "
+      + "document.getElementById(\"rows\").insertAdjacentHTML(\"beforeend\", \"<div style='height:20px'>Row</div>\"); }, 60);</script>";
     // About 6,000 px, all of it on paper.
     const beds = Array.from({ length: 80 }, (_, index) => `<section style="padding:12px 0;border-bottom:1px solid #ddd"><b>Bed ${index + 1}</b>`
       + "<p style=\"margin:4px 0\">Rows of fictional herbs.</p></section>").join("");
@@ -115,11 +118,12 @@ try {
       { id: "logo", name: "logo.svg", type: "image/svg+xml", bytes: Buffer.from(svg) },
       { id: "beds", name: "beds.html", type: "text/html", bytes: Buffer.from(beds) },
       { id: "clock", name: "clock.html", type: "text/html", bytes: Buffer.from(ticking) },
+      { id: "rows", name: "rows.html", type: "text/html", bytes: Buffer.from(arriving) },
       { id: "patch", name: "patch.webp", type: "image/webp", bytes: Buffer.from(webp) },
     ];
     const text = "Here is the fictional garden.\n\n![Weekly visitors](reply-part:chart)\n\n```mermaid\nflowchart LR\n  accTitle: Watering plan\n"
       + "  A[Check soil] --> B{Dry?}\n  B -->|Yes| C[Water beds]\n```\n\n![Garden logo](reply-part:logo)\n\n![Every bed](reply-part:beds)\n\n"
-      + "![Ticking clock](reply-part:clock)\n\n![Stuck page](reply-part:loop)\n\nThat is all.";
+      + "![Ticking clock](reply-part:clock)\n\n![Arriving rows](reply-part:rows)\n\n![Stuck page](reply-part:loop)\n\nThat is all.";
     const database = new DatabaseSync(join(server.stateDir, "state.sqlite"));
     try {
       const now = "2030-01-02T12:00:00.000Z";
