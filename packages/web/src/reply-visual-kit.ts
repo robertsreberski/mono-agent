@@ -209,10 +209,9 @@ export const VISUAL_FRAME_JS = `(() => {
   let heldSince = 0;
   let held = 0;
   let quiet = 0;
-  let caughtUp = false;
-  // Content arrived since the last look: nodes, a picture, a nested page's height, a diagram.
-  let touched = false;
-  // Such content met a move of the frame, and its height is not reported yet.
+  // Second looks taken since the last ordinary growth.
+  let looks = 0;
+  // Content arrived together with a move of the frame.
   let owed = false;
   const overflows = () => root.scrollHeight > root.clientHeight + 1;
   const scrollWhenNeeded = () => { root.style.overflowY = settled || overflows() ? "auto" : ""; };
@@ -254,11 +253,9 @@ export const VISUAL_FRAME_JS = `(() => {
     taken = Math.min(taken, steps - 5);
     if (heldSince > 0) report();
   }, true);
-  const check = () => {
+  const check = (content) => {
     const width = innerWidth;
     const viewport = innerHeight;
-    const fresh = touched;
-    touched = false;
     if (width === lastWidth && viewport !== lastViewport) {
       // The frame followed a report: the first height has settled.
       if (lastHeight >= 0) settled = true;
@@ -270,14 +267,15 @@ export const VISUAL_FRAME_JS = `(() => {
       scrollWhenNeeded();
       if (viewport >= lastHeight) letGo();
       // A growth in the same moment as the frame's move is taken for the
-      // frame's. Look once more: at once when content arrived, as it did not
-      // come from the frame, or when it is quiet after a run of growths.
+      // frame's. Look again: soon when content arrived with it, or when it is
+      // quiet after a run of growths. Twice at most, as a page that follows
+      // its frame would be a little taller every time.
       clearTimeout(quiet);
-      owed = owed || fresh;
-      if (owed || (taken > 0 && !caughtUp)) quiet = setTimeout(() => {
+      owed = owed || content === true;
+      if (looks < (owed ? 2 : taken > 0 ? 1 : 0)) quiet = setTimeout(() => {
         owed = false;
-        if (heldSince > 0 || measure() <= innerHeight) return;
-        caughtUp = true;
+        if (heldSince > 0 || measure() === innerHeight) return;
+        looks += 1;
         report();
       }, owed ? 50 : 500);
       return;
@@ -294,7 +292,7 @@ export const VISUAL_FRAME_JS = `(() => {
     }
     clearTimeout(quiet);
     owed = false;
-    caughtUp = false;
+    looks = 0;
     if (height <= viewport || turned) letGo();
     else if (holdBack()) {
       lastHeight = height;
@@ -308,9 +306,13 @@ export const VISUAL_FRAME_JS = `(() => {
     // A frame held back by its own CSS (max-height) never follows, so scroll there too.
     else setTimeout(scrollWhenNeeded, 300);
   };
-  addEventListener("resize", check);
+  addEventListener("resize", () => check());
+  // What arrives is measured as it arrives, before the frame can move: then it
+  // is the content's own change, whatever the frame does next.
+  let started = false;
+  const arrived = () => { if (started) check(true); };
   // Pictures: their load does not bubble.
-  addEventListener("load", () => { touched = true; }, true);
+  addEventListener("load", arrived, true);
   const wholeDocument = (text) => {
     let at = 0;
     for (;;) {
@@ -333,6 +335,9 @@ export const VISUAL_FRAME_JS = `(() => {
     const page = frame.getAttribute("srcdoc");
     if (page === null || assigned.get(frame) === page) return;
     frame.setAttribute("data-mono-visual", "");
+    // Its height counts at once: a transition, even the 1 ms of reduced motion,
+    // would put it in the next frame and out of step with what is measured.
+    frame.style.setProperty("transition", "none", "important");
     // A new page starts from the starting height, like a top-level load.
     frame.style.removeProperty("height");
     // Already ours, as in a copy of an adopted frame: never wrapped twice.
@@ -345,18 +350,21 @@ export const VISUAL_FRAME_JS = `(() => {
     frame.srcdoc = full;
   };
   new MutationObserver((records) => {
+    let changed = false;
     for (const record of records) {
       if (record.type === "attributes") {
         if (record.target.localName === "iframe") adopt(record.target);
         continue;
       }
-      touched = true;
       for (const node of record.addedNodes) {
+        // Text alone is a clock or a counter more often than it is content.
         if (node.nodeType !== 1) continue;
+        changed = true;
         if (node.localName === "iframe") adopt(node);
         else for (const frame of node.querySelectorAll("iframe[srcdoc]")) adopt(frame);
       }
     }
+    if (changed) arrived();
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["srcdoc"] });
   const diagrams = new Map();
   addEventListener("message", (event) => {
@@ -371,16 +379,18 @@ export const VISUAL_FRAME_JS = `(() => {
       image.alt = typeof data.title === "string" ? data.title : "Diagram";
       if (data.width > 0 && data.height > 0) { image.width = data.width; image.height = data.height; }
       image.style.cssText = "display:block;max-width:100%;height:auto";
-      touched = true;
+      check();
       block.replaceWith(image);
+      arrived();
       return;
     }
     if (data.source !== "mono-visual") return;
     for (const frame of document.querySelectorAll("iframe[data-mono-visual]")) {
       if (frame.contentWindow !== event.source) continue;
       if (data.type === "size") {
-        touched = true;
+        check();
         frame.style.height = Math.max(0, Number(data.height) || 0) + "px";
+        arrived();
       } else if (data.type === "escape") send({ type: "escape" });
     }
   });
@@ -534,7 +544,8 @@ export const VISUAL_FRAME_JS = `(() => {
   })();
   addEventListener("DOMContentLoaded", () => {
     for (const svg of document.querySelectorAll("svg:not([role])")) svg.setAttribute("role", "img");
-    new ResizeObserver(check).observe(root);
+    started = true;
+    new ResizeObserver(() => check()).observe(root);
     check();
     send({ type: "ready", controls: document.querySelector("button, select, input, textarea, summary, a[href], [tabindex]") !== null });
     let next = 0;

@@ -970,6 +970,22 @@ describe("pages of any height", () => {
     await expectWhole(least);
   }, 30_000);
 
+  it("does not let a clock stretch a page that fills its frame", async () => {
+    const clock = (css: string, sections: string) => `<!doctype html><style>body{margin:0}${css}</style>${sections}<script>let tick = 0; const run = () => { tick += 1; `
+      + "document.getElementById(\"clock\").textContent = tick; requestAnimationFrame(run); }; run(); setTimeout(() => { const legend = document.createElement(\"p\"); "
+      + "legend.textContent = \"Legend\"; document.body.append(legend); }, 400);</script>";
+    const pages = [clock("body{min-height:100vh;padding:24px}", "<p id=\"clock\">0</p>"), clock("section{height:100vh}", "<section id=\"clock\">0</section><section>Two</section>")];
+    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
+    show(reply(pages.map((_, index) => `![Clock ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
+    await waitForReady(2);
+    await new Promise((settle) => setTimeout(settle, 4_000));
+    const heights = readyFrames().map((frame) => frame.clientHeight);
+    expect(heights[0]).toBeLessThan(400);
+    expect(heights[1]).toBeLessThan(1_600);
+    await new Promise((settle) => setTimeout(settle, 1_500));
+    expect(readyFrames().map((frame) => frame.clientHeight)).toEqual(heights);
+  }, 20_000);
+
   it("all but stops following a page that answers every new frame height by growing again", async () => {
     // A chart that refits itself to its frame: at once, debounced, slowly, and overshooting then settling back.
     const refit = (next: string, height: string) => "<div id=\"chart\" style=\"height:100px\"></div><script>let timer = 0, turn = 0; const refit = () => { "
