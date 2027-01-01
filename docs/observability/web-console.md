@@ -2352,7 +2352,7 @@ place stays a file row below the answer.
   starts a silent looping `<audio>` in the same tap and the page's sound plays
   even in silent mode. This happens only in Safari and only for a page that uses
   Web Audio; a later tap starts it again if the system paused it while the page
-  still plays. It stops within two seconds once none of the page's audio contexts is running. A
+  still plays. It stops once none of the page's audio contexts is running. A
   page that leaves its context running keeps it, and other music on the phone
   may stay paused until the page closes its context or is unloaded. A page may
   keep the screen on with `navigator.wakeLock.request("screen")`, except in

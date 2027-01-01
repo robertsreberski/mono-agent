@@ -304,9 +304,11 @@ export const VISUAL_FRAME_JS = `(() => {
       const makeAudio = window.Audio;
       const construct = Reflect.construct;
       const apply = Reflect.apply;
-      // Only running contexts are held; the others may be collected.
+      // Only contexts that run, or were started in a tap and may run any moment,
+      // are held; the others may be collected.
       const known = new WeakSet();
-      const running = new Set();
+      const running = new Map();
+      const starting = new Set();
       let quiet = null;
       let check = 0;
       let watching = false;
@@ -316,14 +318,29 @@ export const VISUAL_FRAME_JS = `(() => {
         const head = "RIFF\\x64\\x1f\\x00\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x40\\x1f\\x00\\x00\\x40\\x1f\\x00\\x00\\x01\\x00\\x08\\x00data\\x40\\x1f\\x00\\x00";
         return "data:audio/wav;base64," + btoa(head + "\\x80".repeat(8000));
       };
-      // Not while a start is still under way: its context may take a moment to run.
       const settle = () => {
-        try { if (check === 0 && quiet !== null && running.size === 0) pause.call(quiet); } catch {}
+        try {
+          if (quiet !== null && running.size === 0 && starting.size === 0 && !paused.call(quiet)) pause.call(quiet);
+        } catch {}
+      };
+      // A start that came to nothing, or an end nobody told us about.
+      const watch = () => {
+        clearTimeout(check);
+        check = setTimeout(() => {
+          try {
+            starting.clear();
+            for (const [context, state] of running) if (state(context) !== "running") running.delete(context);
+            settle();
+            if (running.size > 0) watch();
+          } catch {}
+        }, 2000);
       };
       const playQuiet = () => {
-        if (!paused.call(quiet)) return;
-        const started = play.call(quiet);
-        if (started) started.catch(() => {});
+        if (paused.call(quiet)) {
+          const started = play.call(quiet);
+          if (started) started.catch(() => {});
+        }
+        watch();
       };
       const start = () => {
         try {
@@ -333,9 +350,6 @@ export const VISUAL_FRAME_JS = `(() => {
             quiet.loop = true;
           }
           playQuiet();
-          clearTimeout(check);
-          // A context that never started leaves nothing running.
-          check = setTimeout(() => { check = 0; settle(); }, 2000);
         } catch {}
       };
       // A later tap brings it back if the system paused it while a context runs.
@@ -354,19 +368,23 @@ export const VISUAL_FRAME_JS = `(() => {
         const state = (context) => getter.call(context);
         const track = (context) => {
           try {
+            if (quiet !== null && tapping() && state(context) === "suspended") starting.add(context);
             if (known.has(context) || !Object.prototype.isPrototypeOf.call(Original.prototype, context)) return;
-            if (state(context) === "running") running.add(context);
+            if (state(context) === "running") running.set(context, state);
             known.add(context);
             listen.call(context, "statechange", (event) => {
               try {
                 const sound = event.currentTarget;
-                if (state(sound) === "running") {
-                  running.add(sound);
-                  // Back after an interruption, such as a call.
-                  if (quiet !== null) playQuiet();
-                } else running.delete(sound);
+                starting.delete(sound);
+                if (state(sound) !== "running") {
+                  running.delete(sound);
+                  settle();
+                  return;
+                }
+                running.set(sound, state);
+                // Back after an interruption, such as a call.
+                if (quiet !== null) playQuiet();
               } catch {}
-              settle();
             });
             if (!watching) {
               watching = true;

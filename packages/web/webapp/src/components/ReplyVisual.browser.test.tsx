@@ -1073,7 +1073,7 @@ describe("sound and the screen", () => {
     // The proven order: the silent element plays, then the context is made.
     expect(bell.log.slice(0, 2)).toEqual([QUIET, "construct"]);
     expect(bell.paused).toEqual([false]);
-    // No context running: it pauses, at most two seconds after it was started. The next ring starts the same element again.
+    // No context running: it pauses. The next ring starts the same element again.
     await commands.tapInReplyVisual("sound-bell", "Stop");
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]), { timeout: 5_000 });
     await commands.tapInReplyVisual("sound-bell", "Ring");

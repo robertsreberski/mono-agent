@@ -189,17 +189,18 @@ describe("sound of a visual in silent mode", () => {
   it("pauses once no context of the page runs, and not before", () => {
     const page = browser();
     page.tap("globalThis.one = new AudioContext(); one.resume(); globalThis.two = new AudioContext(); two.resume();");
-    page.later();
     page.run("one.close();");
+    page.later();
     expect(page.created[0]!.paused).toBe(false);
     page.run("two.suspend();");
+    page.later();
     expect(page.created[0]!.paused).toBe(true);
     expect(page.log.at(-1)).toBe("pause");
     // Resumed in a later tap: it plays again.
     page.tap("two.resume();");
     expect(page.created[0]!.paused).toBe(false);
-    page.later();
     page.run("two.close();");
+    page.later();
     expect(page.created[0]!.paused).toBe(true);
   });
 
@@ -228,8 +229,8 @@ describe("sound of a visual in silent mode", () => {
     expect(page.log.filter((entry) => entry === QUIET)).toHaveLength(2);
     page.created[0]!.pause();
     // No context running: a tap leaves it alone.
-    page.later();
     page.run("bell.close();");
+    page.later();
     page.tap();
     expect(page.created[0]!.paused).toBe(true);
   });
@@ -250,8 +251,8 @@ describe("sound of a visual in silent mode", () => {
   it("comes back by itself when the system interrupted the page's sound and lets it run again", () => {
     const page = browser();
     page.tap("globalThis.bell = new AudioContext(); bell.resume();");
-    page.later();
     page.run("bell.suspend();");
+    page.later();
     expect(page.created[0]!.paused).toBe(true);
     page.run("bell.resume();");
     expect(page.created[0]!.paused).toBe(false);
