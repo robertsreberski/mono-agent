@@ -9,7 +9,7 @@
   1 for a PDF), the title over `Kind · size`, **Open** for a PDF and one
   Download mark, for an answer's files and ones you send. Files one after
   another form a list. Kinds are named in plain words instead of media types,
-  a finished download shows a tick for a moment and leaves nothing under the
+  a started download shows a tick for a moment and leaves nothing under the
   row, a failure stays and says what happened in plain words, and a file in a
   sentence is its underlined title.
 

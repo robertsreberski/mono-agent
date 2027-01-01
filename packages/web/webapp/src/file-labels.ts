@@ -1,6 +1,6 @@
 /** What a file row says about a file: its kind in plain words, and its size. */
 
-const KINDS: Readonly<Record<string, string>> = {
+const KINDS: ReadonlyMap<string, string> = new Map(Object.entries({
   pdf: "PDF",
   csv: "CSV",
   tsv: "TSV",
@@ -29,10 +29,10 @@ const KINDS: Readonly<Record<string, string>> = {
   tgz: "Archive",
   "7z": "Archive",
   rar: "Archive",
-};
+}));
 
 /** For a name that says nothing: the extension a media type usually goes by. */
-const EXTENSIONS: Readonly<Record<string, string>> = {
+const EXTENSIONS: ReadonlyMap<string, string> = new Map(Object.entries({
   "application/pdf": "pdf",
   "text/csv": "csv",
   "application/json": "json",
@@ -45,9 +45,9 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/msword": "doc",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
-};
+}));
 
-const FAMILIES: Readonly<Record<string, string>> = { image: "Image", audio: "Audio", video: "Video" };
+const FAMILIES: ReadonlyMap<string, string> = new Map([["image", "Image"], ["audio", "Audio"], ["video", "Video"]]);
 
 /**
  * `CSV`, `Spreadsheet`, `Word document`, `ZIP archive`: the name's extension
@@ -57,8 +57,8 @@ const FAMILIES: Readonly<Record<string, string>> = { image: "Image", audio: "Aud
 export const fileKind = (name: string, mediaType?: string): string => {
   const extension = /\.([a-z0-9]{1,8})$/iu.exec(name)?.[1]?.toLowerCase();
   const type = mediaType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  const known = (extension === undefined ? undefined : KINDS[extension]) ?? KINDS[EXTENSIONS[type] ?? ""];
-  return known ?? FAMILIES[type.split("/", 1)[0] ?? ""] ?? extension?.toUpperCase() ?? "File";
+  const known = KINDS.get(extension ?? "") ?? KINDS.get(EXTENSIONS.get(type) ?? "");
+  return known ?? FAMILIES.get(type.split("/", 1)[0] ?? "") ?? extension?.toUpperCase() ?? "File";
 };
 
 /** `68 B`, `7 KB`, `1.4 MB`. */

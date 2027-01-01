@@ -28,6 +28,11 @@ describe("fileKind", () => {
     expect(fileKind("notes.final draft", undefined)).toBe("File");
   });
 
+  it("takes a word like constructor for a name, not for a kind", () => {
+    expect(fileKind("example.bin", "constructor/example")).toBe("BIN");
+    expect(fileKind("example.bin", "constructor")).toBe("BIN");
+  });
+
   it("never shows a media type", () => {
     for (const name of ["a.csv", "b.bin", "c", "d.xlsx"]) expect(fileKind(name, "application/x-unknown")).not.toContain("/");
   });

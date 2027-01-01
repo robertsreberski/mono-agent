@@ -507,6 +507,7 @@ describe("AssistantMessage grouped parts", () => {
     const rows = document.querySelectorAll(".message-attachments > .file-row");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveAccessibleName("File attachment: brief.md");
+    expect(document.querySelectorAll(".message-attachments .attachment-chip")).toHaveLength(0);
     expect(rows[0]!.querySelector(".file-title")).toHaveTextContent("brief.md");
     expect(rows[0]!.querySelector(".file-meta")).toHaveTextContent("Markdown · 2 KB");
     const download = screen.getByRole("link", { name: "Download brief.md" });
@@ -1279,7 +1280,7 @@ describe("message actions", () => {
 
     // None of them wears a file card.
     expect(screen.queryByRole("region", { name: "File attachment: first.png" })).toBeNull();
-    expect(document.querySelectorAll(".reply-attachment")).toHaveLength(0);
+    expect(document.querySelectorAll(".file-row")).toHaveLength(0);
   });
 
   it("splits a running turn's images where prose still separates them", () => {

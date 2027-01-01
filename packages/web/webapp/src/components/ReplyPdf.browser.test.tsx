@@ -8,7 +8,8 @@ import { commands, page, server, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
 import { fileSize as pdfSizeLabel } from "../file-labels";
-import { figureSize, resetFigureSizes } from "../figure-sizes";
+import { FileRow } from "./FileRow";
+import { figureSize, rememberFigureSize, resetFigureSizes } from "../figure-sizes";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
 import { openPdf, type PdfPage } from "../pdf-reader";
@@ -446,6 +447,54 @@ describe("the row's layout", () => {
     tap.click();
     await firstPage("Quarterly report");
     expect(row.getBoundingClientRect().height).toBe(waiting);
+  });
+
+  it("keeps room for the page count of a PDF not seen before, when a narrow row wraps it", async () => {
+    await page.viewport(320, 900);
+    localStorage.setItem(DATA_MODE_STORAGE_KEY, "lean");
+    resetDataModeSession();
+    const part = pdfPart(idFor(0), reportPdf());
+    const title = "Quarterly search performance report for the whole example team, with appendices";
+    show(question(), reply(`![${title}](reply-part:${part.id})`, [part]));
+    const tap = await screen.findByRole("button", { name: /^Show page 1 of Quarterly/u });
+    const row = tap.closest<HTMLElement>(".file-row")!;
+    // As narrow as in a quote or a nested list.
+    row.style.width = "275px";
+    const waiting = row.getBoundingClientRect().height;
+    tap.click();
+    await firstPage(title);
+    expect(row.querySelector(".file-meta")).toHaveTextContent(/12 pages/u);
+    expect(row.querySelector(".file-meta")!.getBoundingClientRect().height).toBeGreaterThan(20);
+    expect(row.getBoundingClientRect().height).toBe(waiting);
+  });
+
+  it("keeps a wide page a thumb tall to press", async () => {
+    localStorage.setItem(DATA_MODE_STORAGE_KEY, "lean");
+    resetDataModeSession();
+    const part = pdfPart(idFor(0), reportPdf());
+    rememberFigureSize(part.integrityId, { width: 842, height: 595, pages: 12 });
+    show(question(), reply(`![Quarterly report](reply-part:${part.id})`, [part]));
+    const tap = await screen.findByRole("button", { name: /^Show page 1 of Quarterly report/u });
+    const box = tap.getBoundingClientRect();
+    expect(box.height).toBeLessThan(40);
+    for (const edge of [-21, 21]) {
+      expect(document.elementFromPoint(box.left + box.width / 2, middle(box) + edge)).toBe(tap);
+    }
+  });
+
+  it("gives a file among pictures a line of its own", async () => {
+    await page.viewport(320, 900);
+    render(
+      <div className="image-row" style={{ width: 300 }}>
+        <span className="image-tile" style={{ width: 290 }} />
+        <FileRow label="File attachment: cover.png" title="cover.png" name="cover.png" meta={["Image", "2 KB"]} />
+        <span className="image-tile" style={{ width: 290 }} />
+      </div>,
+    );
+    const [before, row, after] = Array.from(document.querySelector(".image-row")!.children, (child) => child.getBoundingClientRect());
+    expect(row!.width).toBe(300);
+    expect(row!.left).toBeGreaterThanOrEqual(before!.right);
+    expect(after!.left).toBeGreaterThanOrEqual(row!.right);
   });
 
   it("wraps a long title at 320px, and a download leaves nothing under the row", async () => {

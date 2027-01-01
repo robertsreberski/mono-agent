@@ -14,8 +14,11 @@
 .file-sheet.is-blank { width: 28px; max-height: none; aspect-ratio: 7 / 10; margin-inline: 8px; overflow: visible; background: none; border: 0; border-radius: 0; fill: var(--surface-raised); stroke: var(--line-strong); stroke-linejoin: round; }
 .file-sheet.is-blank > path + path { fill: var(--surface-subtle); }
 .file-sheet.is-page { background: #fff; cursor: pointer; }
+/* A wide page is a low sheet: what can be pressed stays a thumb tall around it. */
+.file-sheet.is-page, .file-sheet.is-tap { position: relative; overflow: visible; }
+.file-sheet.is-page::after, .file-sheet.is-tap::after { position: absolute; inset: min(0px, calc((100% - 44px) / 2)) -1px; content: ""; }
 /* A very long page shows its top, never squeezed. */
-.file-sheet > img { width: 100%; height: 100%; display: block; object-fit: cover; object-position: top; }
+.file-sheet > img { width: 100%; height: 100%; display: block; object-fit: cover; object-position: top; border-radius: 3px; }
 .file-sheet.is-loading { animation: pulse 1.8s ease-in-out infinite; }
 /* Lean: nothing is fetched until this is pressed. */
 .file-sheet.is-tap { display: grid; place-items: center; color: var(--accent); cursor: pointer; }
@@ -25,7 +28,9 @@
 /* As tall as a page at least, so the row keeps its height whatever shape page 1 turns out to have. */
 .file-row.has-page > .file-copy { min-height: 62px; }
 .file-title { color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
-.file-meta { font-size: 12.5px; line-height: 1.45; }
+.file-meta { display: grid; font-size: 12.5px; line-height: 1.45; }
+.file-meta > span, .file-meta[data-room]::before { grid-area: 1 / 1; min-width: 0; }
+.file-meta[data-room]::before { visibility: hidden; content: attr(data-room); }
 
 /* Words are what to do next, in the accent; the Download mark is the same quiet mark at the end of every row. */
 .file-actions { display: flex; flex: none; align-items: center; }

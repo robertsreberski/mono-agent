@@ -2153,7 +2153,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 /* Grouping keys off the declared media type, which cannot know whether the bytes
    will resolve. One that never does renders its file card instead: give it a
    line of its own rather than letting it stand in the strip. */
-.image-row > .file-row { flex: 1 1 100%; margin: 0; }
+.image-row > .file-row { flex: 0 0 100%; margin: 0; }
 @media (hover: hover) {
   .image-tile:hover { border-color: var(--accent); }
 }

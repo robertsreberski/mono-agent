@@ -170,7 +170,10 @@ export function PdfCard({
     if (failed) window.setTimeout(() => rowRef.current?.querySelector<HTMLElement>("button, a")?.focus(), 0);
   };
 
-  const meta = ["PDF", failed || remembered?.pages === undefined ? undefined : pagesLabel(remembered.pages), size];
+  const pages = failed ? undefined : remembered?.pages;
+  const meta = ["PDF", pages === undefined ? undefined : pagesLabel(pages), size];
+  // The page count comes with page 1: keep its room, so a narrow row does not grow a line then.
+  const room = failed || pages !== undefined ? undefined : ["PDF", pagesLabel(10), size];
   const sheetStyle = { aspectRatio: remembered === undefined ? DEFAULT_RATIO : `${remembered.width} / ${remembered.height}` } as CSSProperties;
 
   let sheet: ReactNode;
@@ -213,6 +216,7 @@ export function PdfCard({
         title={source.title}
         name={source.name}
         meta={meta}
+        room={room}
         actions={(
           <>
             {!failed && (

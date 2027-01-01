@@ -2414,21 +2414,23 @@ attachment, or is named in the PDF.
 
 ## File rows
 
-Every file that is not shown as a picture or a live page is one row, in an
-answer, below it, or in a message you sent: a small sheet of paper, the title
-over `Kind · size`, and a Download mark at the end. Rows one after another
-share a rule and read as one list. Files waiting in the composer keep their
-chips.
+A file that is not shown as a picture or a live page is one row when it stands
+on its own line in an answer, below it, or in a message you sent: a small sheet
+of paper, the title over `Kind · size`, and a Download mark at the end. Rows
+one after another share a rule and read as one list. Inside a sentence or a
+table a file is its underlined title, and files waiting in the composer keep
+their chips.
 
 - **Title and kind.** The title is the one the answer gave the file, or the
   file name. The kind is in plain words (`CSV`, `Spreadsheet`, `Word document`,
   `ZIP archive`), taken from the file name, then the media type, then the
   extension as written. When the title is not the file name, the name is the
   title's tooltip and part of Download's accessible name.
-- **Download.** The mark shows a tick for about three seconds once the file is
-  saved, then the row is at rest again; nothing appears under it. Progress and
-  the result are announced to screen readers.
-- **When it fails.** The reason stays under the row until you act, and the
+- **Download.** For an agent's file, the mark shows a tick for about three
+  seconds once the download starts, then the row is at rest again; nothing
+  appears under it. Progress and the result are announced to screen readers. A
+  file you sent is an ordinary download link, so the browser shows its progress.
+- **When an agent's file fails.** The reason stays under the row until you act, and the
   mark becomes words: **Refresh access** or **Try again**. A file that is no
   longer available says so and has no Download.
 

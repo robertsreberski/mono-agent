@@ -32,7 +32,7 @@ const metaLine = (pieces: readonly (string | undefined)[]): string =>
  * sheet of paper (page 1 of a PDF, blank otherwise), the title over
  * `Kind · size`, and what can be done with it.
  */
-export function FileRow({ ref, label, sheet, title, name, meta, actions, note }: {
+export function FileRow({ ref, label, sheet, title, name, meta, room, actions, note }: {
   readonly ref?: Ref<HTMLElement>;
   readonly label: string;
   readonly sheet?: ReactNode;
@@ -40,6 +40,8 @@ export function FileRow({ ref, label, sheet, title, name, meta, actions, note }:
   /** The file name, told on hover when the title is not it. */
   readonly name: string;
   readonly meta: readonly (string | undefined)[];
+  /** The longest `meta` is going to be, when part of it is still to come: its lines are kept free. */
+  readonly room?: readonly (string | undefined)[] | undefined;
   readonly actions?: ReactNode;
   readonly note?: ReactNode;
 }) {
@@ -48,7 +50,7 @@ export function FileRow({ ref, label, sheet, title, name, meta, actions, note }:
       {sheet ?? BLANK_SHEET}
       <span className="file-copy">
         <strong className="file-title" {...(title === name ? {} : { title: name })}>{title}</strong>
-        <span className="file-meta">{metaLine(meta)}</span>
+        <span className="file-meta" {...(room === undefined ? {} : { "data-room": metaLine(room) })}><span>{metaLine(meta)}</span></span>
       </span>
       {actions !== undefined && <span className="file-actions">{actions}</span>}
       {note}
@@ -58,7 +60,7 @@ export function FileRow({ ref, label, sheet, title, name, meta, actions, note }:
 
 /**
  * Download, as one quiet mark at the end of every row. It shows a tick for a
- * moment once the file is saved, and turns into words only when pressing it
+ * moment once the download starts, and turns into words only when pressing it
  * again means something else: `Refresh access`, `Try again`.
  */
 export function FileDownloadAction({ download, name }: { readonly download: FileDownload; readonly name: string }) {
