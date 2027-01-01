@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop "Conversation unavailable" from replacing a conversation in the web
+  console while its messages load, earlier ones are added, or a scheduled
+  conversation refreshes.
+
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 
 - Stop links in web console answers from reloading the console. A link to a

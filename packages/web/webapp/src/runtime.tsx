@@ -1050,9 +1050,12 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         scopeKey: JSON.stringify([selectedDetail.thread.id, previewAgent.sourceId, previewAgent.generation, previewAgent.compactionPreviewGeneration]) }
     : null, [selectedDetail, previewMarkers, previewAgent, store.connection]);
 
+  // A bootstrap can move the selection one commit before `detail` follows.
+  // Publish only the selected conversation's own rows: another transcript under
+  // this id would mount rows that the next commit takes away beneath them.
   const presentation = useMemo(
     () => projectProcessJobPresentation(
-        visibleCompactionMessages(store.detail?.messages ?? []).filter((message) =>
+        visibleCompactionMessages(selectedDetail?.messages ?? []).filter((message) =>
           !isLegacySilentCronMessage(message)
           && !(message.role === "assistant" && message.status === "complete"
             && message.attachments.length === 0
@@ -1061,11 +1064,11 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
       { threadId: store.selectedThreadId },
     ),
     [
-      store.detail?.messages,
+      selectedDetail?.messages,
       store.selectedThreadId,
     ],
   );
-  const compactionMarkerIds = useMemo(() => compactionMarkerIdsForMessages(store.detail?.messages ?? []), [store.detail?.messages]);
+  const compactionMarkerIds = useMemo(() => compactionMarkerIdsForMessages(selectedDetail?.messages ?? []), [selectedDetail?.messages]);
   // Manual markers hide their telemetry; automatic markers with inline telemetry
   // are removed from presentation while their stored rows still reach the agent.
   const convertMessage = useCallback(

@@ -189,8 +189,9 @@ describe("Browser session in Chat", () => {
     const calls = mockConsole(working());
     const revoke = vi.spyOn(URL, "revokeObjectURL");
     const view = render(<Conversation message={turn("running")} withJob />);
+    // The viewport remounts once the runtime names its conversation.
+    await waitFor(async () => expect((await card()).previousElementSibling).toHaveClass("process-job-stack"));
     const session = await card();
-    expect(session.previousElementSibling).toHaveClass("process-job-stack");
     expect(session.closest(".activity-content")).toBeNull();
     await within(session).findByText(/Example Shop checkout · shop.example/u);
     expect(calls.shot).not.toHaveBeenCalled();
