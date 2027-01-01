@@ -12,6 +12,8 @@
   a started download shows a tick for a moment and leaves nothing under the
   row, a failure stays and says what happened in plain words, and a file in a
   sentence is its underlined title.
+- Send Telegram answers before their files and list failed uploads in a
+  follow-up, split into multiple messages if needed.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

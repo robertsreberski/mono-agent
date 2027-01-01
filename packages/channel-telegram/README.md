@@ -17,6 +17,8 @@ Catalog responsibility: Adapts Telegram updates to structural agent requests and
 ## Responsibility
 
 Telegram communication adapter for agent hosts. It provides a Bot API client, long poller, update handler, streamed message edits, cancellation, allowlist enforcement, and Telegram-owned settings helpers.
+Generated reply files follow the answer text. Failed uploads are listed in a
+follow-up when native upload is available, split into messages if needed.
 
 ## Install / Usage
 
