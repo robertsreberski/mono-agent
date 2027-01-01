@@ -888,7 +888,7 @@ describe("the real console server", () => {
 });
 
 describe("pages that fill their frame, in screenshots", () => {
-  it.skipIf(webkit)("shows a min-height: 100vh page inline and a long report scrolled to its end", async () => {
+  it.skipIf(webkit)("shows a min-height: 100vh page inline and a long report at its whole height", async () => {
     if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
     await page.viewport(1440, 900);
     await commands.emulateColorScheme("light");
@@ -912,13 +912,15 @@ describe("pages that fill their frame, in screenshots", () => {
     ].join("\n"), parts));
     const [fills, long] = await settledHeights(2);
     expect(fills).toBeLessThan(260);
-    expect(long).toBe(4000);
+    expect(long).toBeGreaterThan(4000);
     await commands.parkPointer();
     if (shotDirectory) {
       await page.screenshot({ path: `${shotDirectory}/visual-min-height-page-desktop-light.png`, element: document.querySelector<HTMLElement>(".reply-visual-figure")! });
     }
     const ends = await commands.reachEndOfReplyVisuals();
     expect(ends.every((end) => end.scrollable && end.endReachable)).toBe(true);
+    // The conversation scrolls, not the page: all of it is in the frame.
+    expect(ends[1]!.scrollHeight).toBeLessThanOrEqual(ends[1]!.viewport + 1);
     if (shotDirectory) {
       // As if the reader had scrolled the transcript to the bottom of the long
       // report's frame (this harness's page does not scroll by itself).
@@ -929,6 +931,42 @@ describe("pages that fill their frame, in screenshots", () => {
       column.style.transform = "";
     }
   }, 60_000);
+});
+
+describe("pages of any height", () => {
+  const nested = (html: string) => `<iframe srcdoc="${html.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe>`;
+
+  it("takes a page's whole height, a nested page's and a growing page's too, with nothing left to scroll inside", async () => {
+    const tall = "<div style=\"height:9000px\">Tall</div><p id=\"end\">End</p>";
+    // Longer than a run of steps the frame follows, as rows or an animation are.
+    const growing = "<div id=\"grow\" style=\"height:10px\"></div><p id=\"end\">End</p><script>let step = 0; const grow = () => { step += 1; "
+      + "document.getElementById(\"grow\").style.height = `${10 + step * 40}px`; if (step < 140) requestAnimationFrame(grow); }; requestAnimationFrame(grow);</script>";
+    const pages = [tall, nested(tall), growing];
+    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
+    show(reply(pages.map((_, index) => `![Page ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
+    await waitForReady(3);
+    await waitFor(async () => {
+      const ends = await commands.reachEndOfReplyVisuals();
+      expect(ends.map((end) => end.viewport > 5_600)).toEqual([true, true, true]);
+      expect(ends.map((end) => end.scrollHeight - end.viewport)).toEqual([0, 0, 0]);
+      expect(ends[1]!.nested[0]!.viewport).toBeGreaterThan(9_000);
+    }, { timeout: 15_000, interval: 250 });
+  }, 30_000);
+
+  it("stops following a page that answers every new frame height by growing again", async () => {
+    const refit = (wait: string) => "<div id=\"chart\" style=\"height:100px\"></div><script>const refit = () => { "
+      + `${wait}(() => { document.getElementById("chart").style.height = \`\${innerHeight + 20}px\`; }, 100); }; addEventListener("resize", refit); refit();</script>`;
+    const pages = [refit("requestAnimationFrame"), refit("setTimeout")];
+    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
+    show(reply(pages.map((_, index) => `![Chart ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
+    await waitForReady(2);
+    // Thirty steps and the last report take about five seconds; left alone it would go on.
+    await new Promise((settle) => setTimeout(settle, 8_000));
+    const heights = readyFrames().map((frame) => frame.clientHeight);
+    await new Promise((settle) => setTimeout(settle, 2_000));
+    expect(readyFrames().map((frame) => frame.clientHeight)).toEqual(heights);
+    expect(Math.max(...heights)).toBeLessThan(1_500);
+  }, 30_000);
 });
 
 describe("closing review", () => {

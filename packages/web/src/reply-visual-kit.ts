@@ -140,11 +140,18 @@ html { padding: 4px; overflow-y: hidden; }
  * past the frame or nothing is in flow. A change that comes only from the
  * frame's own new height, at the same width, is a page following the viewport
  * (`100vh`, `height: 100%`), not content, and is not reported: the frame would
- * otherwise grow with every report. Content taller than the frame scrolls
- * inside it. Until the first height has settled, and while a reported growth
- * waits for the frame to follow, the page does not scroll, so no scrollbar
- * flashes and its width stays put; after that it scrolls whenever something
- * reaches past the frame, without the frame growing for it.
+ * otherwise grow with every report. There is no maximum: the frame takes the
+ * page's whole height. Only a page that answers every new frame height by
+ * growing again, a moment later (a chart that refits itself to its frame),
+ * would grow for ever: after `ECHO_LIMIT` such steps in a row the frame waits.
+ * A page growing by itself (an animation, rows arriving) goes on and is
+ * followed again; the other stops with the frame. A run of steps ends with one
+ * report once it is quiet, so a growth absorbed on the way is not lost.
+ *
+ * Until the first height has settled, and while a reported growth waits for
+ * the frame to follow, the page does not scroll, so no scrollbar flashes and
+ * its width stays put; after that it scrolls whenever something reaches past
+ * the frame, without the frame growing for it.
  *
  * Messages go to `parent` only; the console matches them to a frame by
  * `event.source`. It reads its own preamble back from the document, so a
@@ -183,7 +190,28 @@ export const VISUAL_FRAME_JS = `(() => {
     return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
   };
   let settled = false;
+  // Steps of growth in a row, each within ECHO_MS of the frame following the last.
+  const ECHO_MS = 500;
+  const ECHO_LIMIT = 30;
+  let followedAt = -Infinity;
+  let echoes = 0;
+  let quiet = 0;
+  let caughtUp = false;
   const overflows = () => root.scrollHeight > root.clientHeight + 1;
+  const catchUp = () => {
+    clearTimeout(quiet);
+    if (caughtUp || echoes === 0) return;
+    quiet = setTimeout(() => {
+      root.style.overflowY = "";
+      const height = measure();
+      if (height > innerHeight) {
+        caughtUp = true;
+        lastHeight = height;
+        send({ type: "size", height });
+      }
+      setTimeout(scrollWhenNeeded, 300);
+    }, ECHO_MS);
+  };
   const scrollWhenNeeded = () => { root.style.overflowY = settled || overflows() ? "auto" : ""; };
   const check = () => {
     const width = innerWidth;
@@ -191,10 +219,12 @@ export const VISUAL_FRAME_JS = `(() => {
     if (width === lastWidth && viewport !== lastViewport) {
       // The frame followed a report: the first height has settled.
       if (lastHeight >= 0) settled = true;
+      followedAt = performance.now();
       lastViewport = viewport;
       root.style.overflowY = "";
       lastHeight = measure();
       scrollWhenNeeded();
+      catchUp();
       return;
     }
     lastWidth = width;
@@ -206,10 +236,19 @@ export const VISUAL_FRAME_JS = `(() => {
       scrollWhenNeeded();
       return;
     }
+    if (height <= viewport || performance.now() - followedAt > ECHO_MS) {
+      echoes = 0;
+      caughtUp = false;
+    } else echoes += 1;
+    catchUp();
+    if (echoes > ECHO_LIMIT) {
+      scrollWhenNeeded();
+      return;
+    }
     lastHeight = height;
     send({ type: "size", height });
-    // A growth the frame will follow waits without a scrollbar; anything past the cap scrolls.
-    if (!(height > viewport && height <= 4000)) scrollWhenNeeded();
+    // A growth the frame will follow waits without a scrollbar.
+    if (height <= viewport) scrollWhenNeeded();
     // A frame held back by its own CSS (max-height) never follows, so scroll there too.
     else setTimeout(scrollWhenNeeded, 300);
   };
@@ -279,7 +318,7 @@ export const VISUAL_FRAME_JS = `(() => {
     if (data.source !== "mono-visual") return;
     for (const frame of document.querySelectorAll("iframe[data-mono-visual]")) {
       if (frame.contentWindow !== event.source) continue;
-      if (data.type === "size") frame.style.height = Math.min(4000, Math.max(0, Number(data.height) || 0)) + "px";
+      if (data.type === "size") frame.style.height = Math.max(0, Number(data.height) || 0) + "px";
       else if (data.type === "escape") send({ type: "escape" });
     }
   });

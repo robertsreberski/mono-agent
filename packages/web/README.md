@@ -472,8 +472,7 @@ expired, offline, corrupt or over-budget files get named placeholders.
 
 HTML pages, Mermaid diagrams, SVG, WebP and GIF are drawn where the answer places
 them, as the console first shows them in its light scheme and its theme, on
-white paper: a page 640 CSS px wide and as tall as it reports, up to 16,000 px
-(paper does not scroll, so past the console's 4,000 px frame); a diagram in the
+white paper: a page 640 CSS px wide and as tall as it reports, up to 16,000 px; a diagram in the
 console's renderer and colours, up to 560 px tall; an image at its own size. A
 page's own fills and cards stay. Each picture has a small muted caption: the reference's
 label, or the file name when there is none (a diagram's own title). SVG, WebP and

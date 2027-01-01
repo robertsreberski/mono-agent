@@ -28,6 +28,9 @@
   files as audio; a `.webm` file plays when the agent names it `audio/webm`.
 - Tell agents to let HTML visuals fill the width, with no outer maximum
   width, centring or side padding: the console already sets that space.
+- Show an HTML visual in the web console at its whole height, however long.
+  Past 4,000 px it used to stop and scroll inside the conversation. Agents are
+  told to leave out maximum heights and inner scrolling too.
 - Draw HTML pages, Mermaid diagrams, SVG, WebP and GIF in the web console's
   PDF export where the answer places them, as the console first shows them in
   its light scheme and theme, on white paper, captioned with their titles. A

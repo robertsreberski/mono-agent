@@ -19,9 +19,8 @@ export const PDF_LIMITS = Object.freeze({ rows: 2_000, sourceBytes: 32 * 1024 * 
   // One PNG strip of a drawing, at 2 device px per CSS px.
   drawnImagePixels: 8_000_000,
   // CSS px, drawn at 2 device px each: the column a page is laid out in, the
-  // tallest page the PDF takes in full (paper is not a live frame, so well
-  // past the console's 4,000 px guard), the strip a page is captured in, the
-  // console's tallest diagram, and the box an image is fitted into.
+  // tallest page the PDF takes in full (the console itself has no limit), and
+  // the strip a page is captured in.
   drawWidth: 640, pageHeight: 16_000, stripHeight: 3_000 });
 
 export function pdfTooLarge(): WebConsoleError {

@@ -33,8 +33,6 @@ export interface VisualAccess {
   readonly mint: (() => Promise<string | undefined>) | undefined;
 }
 
-/** A visual is as tall as its content, up to this guard. */
-export const VISUAL_MAX_HEIGHT = 4000;
 /** The space held for a visual until it reports its height, unless one is remembered. */
 const VISUAL_DEFAULT_HEIGHT = 160;
 /**
@@ -161,8 +159,8 @@ export function VisualFrame({
           setStatus((current) => current === "loading" ? "ready" : current);
           return;
         case "size": {
-          // Past the guard the page scrolls inside its frame.
-          const next = Math.max(0, Math.min(VISUAL_MAX_HEIGHT, Math.ceil(message.height)));
+          // The page's whole height, whatever it is: the conversation scrolls, not the page.
+          const next = Math.max(0, Math.ceil(message.height));
           setHeight(next);
           const width = slotRef.current?.clientWidth ?? 0;
           if (next > 0 && width > 0) rememberFigureSize(hash, { width, height: next });

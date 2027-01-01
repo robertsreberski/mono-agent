@@ -104,7 +104,7 @@ try {
     // A clock that never stops changing the page's height.
     const ticking = "<p id=\"clock\">0</p><script>let tick = 0; setInterval(() => { tick += 1; "
       + "document.getElementById(\"clock\").style.height = `${20 + (tick % 40)}px`; }, 40);</script>";
-    // About 6,000 px: more than the console's 4,000 px guard, all of it on paper.
+    // About 6,000 px, all of it on paper.
     const beds = Array.from({ length: 80 }, (_, index) => `<section style="padding:12px 0;border-bottom:1px solid #ddd"><b>Bed ${index + 1}</b>`
       + "<p style=\"margin:4px 0\">Rows of fictional herbs.</p></section>").join("");
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90" viewBox="0 0 240 90"><rect width="240" height="90" rx="10" fill="#e7f1ec"/>`
