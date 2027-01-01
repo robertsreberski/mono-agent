@@ -259,7 +259,8 @@ and its profile removed when the drawing ends, fails, times out, the download is
 cancelled or the service stops. Every request it makes is answered by the
 console itself: the page with the `/visual` route's exact document and headers,
 and the console's own built assets; DNS, proxied connections and WebRTC are
-refused. Each item has 10 seconds to draw, and its file 10 seconds to arrive when
+refused. Starting the browser has its own 20 seconds.
+Each item then has 10 seconds to draw, and its file 10 seconds to arrive when
 the console has no copy; a page that does not finish in time, or one
 that cannot be drawn, is a named line (for example `[Page not drawn: Weekly
 visitors — it took too long to draw]`) and the export still succeeds. Without a

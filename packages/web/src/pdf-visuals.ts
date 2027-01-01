@@ -99,32 +99,34 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
       }
       site ??= await loadSite(options.staticDir, options.theme);
       if (site === null) { broken = true; failed(item, "failed"); continue; }
-      const itemController = new AbortController();
-      const signal = AbortSignal.any([options.signal, itemController.signal]);
+      // Starting a browser has its own limit: on a busy computer it can take most
+      // of an item's time, and a page that draws quickly would be lost for it.
+      const fresh = browser === undefined;
+      if (fresh) {
+        try {
+          const timeoutMs = Math.max(0, Math.min(PDF_LIMITS.drawLaunchMs, options.deadline - now()));
+          launching = launch(options.executable, { signal: options.signal, timeoutMs }).then((started) => { browser = started; });
+          await launching;
+        } catch (error) {
+          options.signal.throwIfAborted();
+          broken = true;
+          options.logger?.warn?.("PDF export could not start the browser.", { error: error instanceof Error ? error.message : String(error) });
+          failed(item, "failed"); continue;
+        }
+        options.signal.throwIfAborted();
+      }
+      const active = browser!;
       let timer: NodeJS.Timeout | undefined;
       let cancel: (() => void) | undefined;
       // The item's share of time, or the export's cancellation, whichever comes first.
       const limit = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => { itemController.abort(new ItemTimeout()); reject(new ItemTimeout()); }, Math.max(0, Math.min(itemMs, options.deadline - now())));
+        timer = setTimeout(() => reject(new ItemTimeout()), Math.max(0, Math.min(itemMs, options.deadline - now())));
         cancel = () => reject(options.signal.reason);
         options.signal.addEventListener("abort", cancel, { once: true });
       });
       try {
         const work = (async () => {
-          if (browser === undefined) {
-            try {
-              launching = launch(options.executable!, { signal, timeoutMs: PDF_LIMITS.drawLaunchMs }).then((started) => { browser = started; });
-              await launching;
-            } catch (error) {
-              if (options.signal.aborted || error instanceof ItemTimeout || itemController.signal.aborted) throw error;
-              broken = true;
-              options.logger?.warn?.("PDF export could not start the browser.", { error: error instanceof Error ? error.message : String(error) });
-              return undefined;
-            }
-            if (signal.aborted) browser!.kill();
-            tops = await serve(browser!, site!, files);
-          }
-          const active = browser!;
+          if (fresh) tops = await serve(active, site!, files);
           files.clear();
           if (item.kind === "page") {
             // A path of its own per item: no cache can hand one item's bytes to the next.
@@ -161,7 +163,6 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
         // A page that outlives its limit fails with its browser; nothing waits for it.
         work.catch(() => undefined);
         const drawn = await Promise.race([work, limit]);
-        if (drawn === undefined) { failed(item, "failed"); continue; }
         const size = drawn.strips.reduce((sum, strip) => sum + strip.bytes.byteLength, 0);
         const area = drawn.strips.reduce((sum, strip) => sum + pngPixels(strip.bytes), 0);
         if (size > bytes || area > pixels) { failed(item, "limit"); continue; }

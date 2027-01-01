@@ -15,7 +15,7 @@ export const PDF_LIMITS = Object.freeze({ rows: 2_000, sourceBytes: 32 * 1024 * 
   // Their PNGs share `totalImageBytes` with PNG/JPEG files. An export with
   // something to draw gets `drawTimeoutMs` more than `timeoutMs`.
   // A page stays `drawQuietMs` at most waiting for its height to settle.
-  drawn: 20, drawnPixels: 200_000_000, drawTimeoutMs: 60_000, drawItemMs: 10_000, drawLaunchMs: 10_000, drawQuietMs: 3_000,
+  drawn: 20, drawnPixels: 200_000_000, drawTimeoutMs: 60_000, drawItemMs: 10_000, drawLaunchMs: 20_000, drawQuietMs: 3_000,
   // One PNG strip of a drawing, at 2 device px per CSS px.
   drawnImagePixels: 8_000_000,
   // CSS px, drawn at 2 device px each: the column a page is laid out in, the

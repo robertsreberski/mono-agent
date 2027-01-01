@@ -236,6 +236,15 @@ describe("drawing with a browser", () => {
     expect(late).toEqual([{ key: "message:reply:a", kind: "page", failure: "timeout" }]);
   });
 
+  it("does not charge a slow browser start to the item that waits for it", async () => {
+    const launch = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return new FakeBrowser(async () => box);
+    });
+    const pictures = await drawPdfPictures([page("a"), page("b")], options({ launch, itemMs: 200 }));
+    expect(pictures.map((p) => "failure" in p ? p.failure : "drawn")).toEqual(["drawn", "drawn"]);
+  });
+
   it("gives a file that never arrives its share of time, not the export's", async () => {
     const launch = vi.fn(async () => new FakeBrowser(async () => box));
     const read = (a: PdfAttachment, signal: AbortSignal): Promise<Buffer> => a.id === "stalled"
