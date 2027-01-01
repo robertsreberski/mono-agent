@@ -2223,11 +2223,14 @@ served from `/assets/pdf/`, outside the precache
 An audio file, placed or gathered below the answer, is a file row that plays
 ([`webapp/src/components/ReplyAudio.tsx`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/components/ReplyAudio.tsx)).
 The service keeps a durable copy of an agent's MP3, M4A, AAC, WAV, Ogg, WebM
-and FLAC files, and `GET /uploads/:id/content` serves it with its own type and
-answers single `Range` requests (`206`, or `416` past the end) for every
-stored file, so the player is pointed at it and starts on the press. The
-response is still an attachment with `nosniff` and a sandbox policy. Without a
-copy the player reads the bytes through the agent first.
+and FLAC files and tells open consoles with `message.changed`; the PWA takes
+the copy's `storedUrl` from a message read at the version it already holds.
+`GET /uploads/:id/content` serves that copy with its own type, and answers one
+`bytes` range of any stored file (`206`, or `416` past the end). `HEAD`,
+another unit, several ranges and any `If-Range` (there is no validator) get
+the whole file. The response is still an attachment with `nosniff` and a
+sandbox policy, and audio a person sent stays `application/octet-stream`.
+Without a copy the player reads the bytes through the agent first.
 
 SQLite stores only inert artifact/app identity and retention metadata. The
 store independently caps rich reply outcomes at `MAX_AGENT_REPLY_PARTS`; an

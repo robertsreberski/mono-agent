@@ -313,8 +313,10 @@ refreshed part. URLs are message/part-bound, HMAC capability URLs containing
 never beyond artifact retention. Do not persist/log/share these tokens. A
 `storedUrl` for a console-owned durable copy (an image, a PDF, an HTML visual
 or audio) is different: it is stable and does not require a capability
-refresh. It answers single `Range` requests, and serves audio with its own
-media type. Respect failures such as expired,
+refresh. A `GET` for it answers one `bytes` range, and a reply's audio copy is
+served with its own media type. The copy is made after the message is
+written and does not move the message's version: a message read again at the
+same `seq` can carry a `storedUrl` the held one lacks. Respect failures such as expired,
 missing or integrity-failed artifacts instead of retrying stale URLs forever.
 
 ## Maintaining the contract

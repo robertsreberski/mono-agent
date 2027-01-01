@@ -2319,16 +2319,15 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
     throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
   }
   const image = attachment.kind === "image" && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.contentType);
-  // Audio keeps its own type so a player can be pointed at it. It stays a
-  // download when opened as a page, and no type served here can run as one.
-  const typed = image || REPLY_AUDIO_MEDIA_TYPES.has(attachment.contentType);
-  // One range, as a media element asks for it; several, or a malformed header, get the whole file.
-  const ranges = res.req.range(info.size);
-  const range = Array.isArray(ranges) && ranges.type === "bytes" && ranges.length === 1 ? ranges[0] : undefined;
+  // A reply's audio keeps its own type so a player can be pointed at it. It
+  // stays a download when opened as a page, and no type served here can run as
+  // one. Audio a person sent is read by the console as bytes, as before.
+  const typed = image || (attachment.origin === "reply" && REPLY_AUDIO_MEDIA_TYPES.has(attachment.contentType));
+  const range = requestedRange(res.req, info.size);
   res.setHeader("Accept-Ranges", "bytes");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-  if (ranges === -1) {
+  if (range === "unsatisfiable") {
     await handle.close();
     res.status(416).setHeader("Content-Range", `bytes */${info.size}`).end();
     return;
@@ -2348,6 +2347,29 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
     // A player leaves a request as soon as it has what it asked for: that is not a failure.
     if ((error as NodeJS.ErrnoException).code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
   }).finally(async () => handle.close());
+}
+
+/**
+ * The one range of bytes a GET asks for, as a media element asks: `first-last`,
+ * `first-` or the last `-n`. Everything else gets the whole file, which a
+ * server may always answer with: HEAD, another unit, several ranges, a header
+ * that is not a range, an empty file, and any `If-Range`, because these files
+ * carry no validator it could be compared with. A well-formed range that
+ * starts past the end cannot be satisfied.
+ */
+function requestedRange(req: Request, size: number): { readonly start: number; readonly end: number } | "unsatisfiable" | undefined {
+  if (req.method !== "GET" || size === 0 || req.headers["if-range"] !== undefined) return undefined;
+  const asked = /^bytes=(\d*)-(\d*)$/iu.exec(req.headers.range?.trim() ?? "");
+  if (asked === null || (asked[1] === "" && asked[2] === "")) return undefined;
+  if (asked[1] === "") {
+    // The last n bytes; all of a file that is shorter than that.
+    const suffix = Number(asked[2]);
+    return suffix === 0 ? "unsatisfiable" : { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(asked[1]);
+  const last = asked[2] === "" ? Number.POSITIVE_INFINITY : Number(asked[2]);
+  if (last < start) return undefined;
+  return start >= size ? "unsatisfiable" : { start, end: Math.min(last, size - 1) };
 }
 
 const notAVisual = (): WebConsoleError =>

@@ -2471,19 +2471,22 @@ a voice note, as before.
   MP3, M4A, AAC, WAV, Ogg, WebM and FLAC files, up to 20 MiB each, and plays
   it by its address, so a long file starts before it has all arrived and
   still plays while the agent is stopped. The copy is made just after the
-  answer arrives; until then, and for a copy that cannot be read, the whole
-  file is read through the agent first and then played. The agent names these
-  types from the file extension, so a file published before this as an
-  unnamed type stays a plain file row.
+  answer arrives, and an open console learns its address then; until then,
+  and for a copy that cannot be read, the whole file is read through the
+  agent first and then played. The agent names `.mp3`, `.m4a`, `.aac`, `.wav`,
+  `.ogg`, `.oga`, `.opus` and `.flac` files as audio; a `.webm` file may be
+  video, so it plays only when the agent names it `audio/webm`. A file
+  published before this as an unnamed type stays a plain file row.
 - **When it cannot be played.** A format this browser cannot play shows as the
   plain file row with “This browser can't play this audio. Download it to
   listen.” A file that could not be loaded says so under the row and keeps
   Play, to try again. Download and its own failures are as for every row.
 
-The upload route serves a stored audio file with its own type and answers
-`Range` requests for every stored file, which is what lets Safari play it. It
-is still sent as an attachment with `nosniff` and a sandboxing policy, so
-opening its address downloads it and it can never run as a page.
+The upload route serves the copy of an agent's audio with its own type, and
+answers a `GET` for one range of bytes of any stored file, which is what lets
+Safari play it. It is still sent as an attachment with `nosniff` and a
+sandboxing policy, so opening its address downloads it and it can never run as
+a page. Audio you sent is served as before, as an untyped download.
 
 ## PDFs
 

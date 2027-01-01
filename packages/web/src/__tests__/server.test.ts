@@ -2191,7 +2191,10 @@ describe("web HTTP server", () => {
     expect(whole.body).toEqual(talk);
 
     // What a media element asks for: the first two bytes, from a place to the end, the last few.
-    for (const [asked, first, last] of [["bytes=0-1", 0, 1], ["bytes=100-", 100, 255], ["bytes=-6", 250, 255], ["bytes=250-999", 250, 255]] as const) {
+    // A suffix longer than the file is all of it.
+    for (const [asked, first, last] of [
+      ["bytes=0-1", 0, 1], ["bytes=100-", 100, 255], ["bytes=-6", 250, 255], ["bytes=250-999", 250, 255], ["bytes=-300", 0, 255],
+    ] as const) {
       const ranged = await rawGet(baseUrl, stored("talk-part"), { range: asked, "accept-encoding": "br, gzip" });
       expect(ranged.status).toBe(206);
       expect(ranged.headers["content-type"]).toBe("audio/wav");
@@ -2201,24 +2204,36 @@ describe("web HTTP server", () => {
       expect(ranged.headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
       expect(ranged.body).toEqual(talk.subarray(first, last + 1));
     }
-    // A range past the end, backwards or not in numbers is refused, and says how long the file is.
-    for (const asked of ["bytes=256-", "bytes=999-1000", "bytes=9-3", "bytes=a-b"]) {
+    // A range that starts past the end, or asks for the last nothing, is refused, and says how long the file is.
+    for (const asked of ["bytes=256-", "bytes=999-1000", "bytes=-0"]) {
       const refused = await rawGet(baseUrl, stored("talk-part"), { range: asked });
       expect(refused.status).toBe(416);
       expect(refused.headers["content-range"]).toBe("bytes */256");
       expect(refused.headers["cache-control"]).not.toContain("immutable");
       expect(refused.body.byteLength).toBe(0);
     }
-    // Several ranges, another unit or a header that is not one: the whole file, as without it.
-    for (const asked of ["bytes=0-1,4-5", "seconds=0-1", "bytes"]) {
+    // Several ranges, whether or not each could be met, another unit even past the end, a range written
+    // backwards or not in numbers, a header that is not one: the whole file, as without it. Never 416.
+    for (const asked of ["bytes=0-1,4-5", "bytes=0-1,999-", "bytes=999-,0-1", "seconds=0-1", "seconds=999-", "bytes=9-3", "bytes=a-b", "bytes=-", "bytes"]) {
       const ignored = await rawGet(baseUrl, stored("talk-part"), { range: asked });
       expect(ignored.status).toBe(200);
       expect(ignored.headers["content-range"]).toBeUndefined();
+      expect(ignored.headers["content-length"]).toBe("256");
       expect(ignored.body).toEqual(talk);
     }
+    // These files carry no validator, so a conditional range is the whole file, whatever it names.
+    for (const condition of ['"another"', "Wed, 21 Oct 2026 07:28:00 GMT"]) {
+      const conditional = await rawGet(baseUrl, stored("talk-part"), { range: "bytes=0-1", "if-range": condition });
+      expect(conditional.status).toBe(200);
+      expect(conditional.headers["content-range"]).toBeUndefined();
+      expect(conditional.body).toEqual(talk);
+    }
+    // A range is for GET: HEAD describes the whole file.
     const head = await fetch(`${baseUrl}${stored("talk-part")}`, { method: "HEAD", headers: { range: "bytes=0-1" } });
-    expect(head.status).toBe(206);
-    expect(head.headers.get("content-range")).toBe("bytes 0-1/256");
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-range")).toBeNull();
+    expect(head.headers.get("content-length")).toBe("256");
+    expect(head.headers.get("accept-ranges")).toBe("bytes");
     expect(await head.text()).toBe("");
 
     // The end of the largest file, without the twenty megabytes before it.
@@ -2249,6 +2264,41 @@ describe("web HTTP server", () => {
     expect(text.headers["content-type"]).toBe("application/octet-stream");
     expect(text.headers["content-disposition"]).toMatch(/^attachment;/u);
     expect(text.body.toString()).toBe("ell");
+
+    // Audio a person sent stays an untyped download, as the console reads it; only a reply's copy is typed.
+    const sent = (await json(await fetch(`${baseUrl}/api/v1/uploads`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "memo.wav", contentType: "audio/wav", sizeBytes: talk.byteLength }),
+    }))).attachment as { id: string; contentType: string };
+    expect(sent.contentType).toBe("audio/wav");
+    await fetch(`${baseUrl}/api/v1/uploads/${sent.id}/content`, {
+      method: "PUT", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(talk),
+    });
+    for (const headers of [{}, { range: "bytes=0-1" }]) {
+      const memo = await rawGet(baseUrl, `/api/v1/uploads/${sent.id}/content`, headers);
+      expect(memo.status).toBe("range" in headers ? 206 : 200);
+      expect(memo.headers["content-type"]).toBe("application/octet-stream");
+      expect(memo.headers["content-disposition"]).toMatch(/^attachment;/u);
+      expect(memo.headers["x-content-type-options"]).toBe("nosniff");
+      expect(memo.headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
+      expect(memo.body).toEqual("range" in headers ? talk.subarray(0, 2) : talk);
+    }
+
+    // An empty file has no range to give: it is answered whole, with nothing in it.
+    const blank = (await json(await fetch(`${baseUrl}/api/v1/uploads`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "empty.txt", contentType: "text/plain", sizeBytes: 0 }),
+    }))).attachment as { id: string };
+    expect((await fetch(`${baseUrl}/api/v1/uploads/${blank.id}/content`, {
+      method: "PUT", headers: { "content-type": "application/octet-stream" }, body: "",
+    })).status).toBe(200);
+    for (const asked of ["bytes=0-", "bytes=-5", "bytes=0-0"]) {
+      const empty = await rawGet(baseUrl, `/api/v1/uploads/${blank.id}/content`, { range: asked });
+      expect(empty.status).toBe(200);
+      expect(empty.headers["content-length"]).toBe("0");
+      expect(empty.headers["content-range"]).toBeUndefined();
+      expect(empty.body.byteLength).toBe(0);
+    }
   });
 
   it("cleans a disconnected PUT and allows an exact retry", async () => {
