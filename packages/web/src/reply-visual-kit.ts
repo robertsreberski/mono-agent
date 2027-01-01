@@ -149,6 +149,17 @@ html { padding: 4px; overflow-y: hidden; }
  * Messages go to `parent` only; the console matches them to a frame by
  * `event.source`. It reads its own preamble back from the document, so a
  * nested page gets exactly what this one got.
+ *
+ * Sound: iOS mutes Web Audio in silent mode but not media elements. Where
+ * `navigator.audioSession` exists (Safari), a page that constructs or resumes
+ * an `AudioContext` (or `webkitAudioContext`) during a tap first starts a
+ * silent looping `<audio>`, which makes its Web Audio audible in silent mode.
+ * A later tap starts it again if the system paused it while a context runs;
+ * it pauses once none of the page's contexts runs. A page without Web Audio
+ * never touches the phone's audio. The constructor is wrapped in a `Proxy`, so
+ * `instanceof`, subclasses, options and errors behave as before, and
+ * `OfflineAudioContext` is left alone. The audio session type is not set: in
+ * the frame WebKit ties it to the microphone permission.
  */
 export const VISUAL_FRAME_JS = `(() => {
   // Once per document, however many copies of this script a page ends up with.
@@ -277,6 +288,149 @@ export const VISUAL_FRAME_JS = `(() => {
     if (event.key !== "Escape") return;
     setTimeout(() => { if (!event.defaultPrevented) send({ type: "escape" }); }, 0);
   });
+  // Sound in an iPhone's silent mode. iOS mutes Web Audio there but not a
+  // media element, and a silent looping element started in the same tap, just
+  // before the page's AudioContext, carries its sound along. Only Safari (the
+  // one with navigator.audioSession), only a page that makes sound, and only
+  // while one of its contexts runs. The page sees the constructor it had.
+  (() => {
+    try {
+      const Media = window.HTMLMediaElement;
+      if (!navigator.audioSession || typeof Media !== "function") return;
+      const play = Media.prototype.play;
+      const pause = Media.prototype.pause;
+      const paused = Object.getOwnPropertyDescriptor(Media.prototype, "paused").get;
+      const listen = EventTarget.prototype.addEventListener;
+      const makeAudio = window.Audio;
+      const construct = Reflect.construct;
+      const apply = Reflect.apply;
+      // Only contexts that run, or were started in a tap and may run any moment,
+      // are held; the others may be collected.
+      const known = new WeakSet();
+      const running = new Map();
+      const starting = new Map();
+      let quiet = null;
+      let check = 0;
+      let watching = false;
+      const tapping = () => !navigator.userActivation || navigator.userActivation.isActive;
+      const silence = () => {
+        // One second of 8-bit, 8 kHz silence as a WAV.
+        const head = "RIFF\\x64\\x1f\\x00\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x40\\x1f\\x00\\x00\\x40\\x1f\\x00\\x00\\x01\\x00\\x08\\x00data\\x40\\x1f\\x00\\x00";
+        return "data:audio/wav;base64," + btoa(head + "\\x80".repeat(8000));
+      };
+      const settle = () => {
+        try {
+          if (quiet !== null && running.size === 0 && starting.size === 0 && !paused.call(quiet)) pause.call(quiet);
+        } catch {}
+      };
+      // A start that came to nothing, or a start or end nobody told us about.
+      const watch = () => {
+        clearTimeout(check);
+        check = setTimeout(() => {
+          try {
+            for (const [context, state] of starting) running.set(context, state);
+            starting.clear();
+            for (const [context, state] of running) if (state(context) !== "running") running.delete(context);
+            settle();
+            if (running.size > 0) watch();
+          } catch {}
+        }, 2000);
+      };
+      const playQuiet = () => {
+        if (paused.call(quiet)) {
+          const started = play.call(quiet);
+          if (started) started.catch(() => {});
+        }
+        watch();
+      };
+      const start = () => {
+        try {
+          if (!tapping()) return;
+          if (quiet === null) {
+            quiet = new makeAudio(silence());
+            quiet.loop = true;
+          }
+          playQuiet();
+        } catch {}
+      };
+      // A later tap brings it back if the system paused it while a context runs.
+      const again = () => {
+        try { if (running.size > 0 && (quiet === null || paused.call(quiet))) start(); } catch {}
+      };
+      const wrap = (Original) => {
+        let proto = Original.prototype;
+        let getter;
+        while (proto && !getter) {
+          const found = Object.getOwnPropertyDescriptor(proto, "state");
+          getter = found && found.get;
+          proto = Object.getPrototypeOf(proto);
+        }
+        if (!getter) return Original;
+        const state = (context) => getter.call(context);
+        const track = (context) => {
+          try {
+            if (quiet !== null && tapping() && state(context) === "suspended") starting.set(context, state);
+            if (known.has(context) || !Object.prototype.isPrototypeOf.call(Original.prototype, context)) return;
+            if (state(context) === "running") running.set(context, state);
+            known.add(context);
+            listen.call(context, "statechange", (event) => {
+              try {
+                const sound = event.currentTarget;
+                starting.delete(sound);
+                if (state(sound) !== "running") {
+                  running.delete(sound);
+                  settle();
+                  return;
+                }
+                running.set(sound, state);
+                // Back after an interruption, such as a call.
+                if (quiet !== null) playQuiet();
+              } catch {}
+            });
+            if (!watching) {
+              watching = true;
+              for (const type of ["pointerup", "touchend", "click", "keydown"]) addEventListener(type, again, true);
+            }
+          } catch {}
+        };
+        const Sound = new Proxy(Original, {
+          construct(target, args, newTarget) {
+            start();
+            let context;
+            try {
+              context = construct(target, args, newTarget);
+            } catch (error) {
+              settle();
+              throw error;
+            }
+            track(context);
+            return context;
+          },
+        });
+        const resume = Original.prototype.resume;
+        if (typeof resume === "function") {
+          Original.prototype.resume = new Proxy(resume, {
+            apply(target, context, args) {
+              // A closed one cannot start again.
+              try { if (state(context) !== "closed") start(); } catch {}
+              track(context);
+              return apply(target, context, args);
+            },
+          });
+        }
+        const own = Object.getOwnPropertyDescriptor(Original.prototype, "constructor");
+        if (own && "value" in own) Object.defineProperty(Original.prototype, "constructor", Object.assign({}, own, { value: Sound }));
+        return Sound;
+      };
+      const done = new Map();
+      for (const name of ["AudioContext", "webkitAudioContext"]) {
+        const own = Object.getOwnPropertyDescriptor(window, name);
+        if (!own || !("value" in own) || typeof own.value !== "function") continue;
+        if (!done.has(own.value)) done.set(own.value, wrap(own.value));
+        Object.defineProperty(window, name, Object.assign({}, own, { value: done.get(own.value) }));
+      }
+    } catch {}
+  })();
   addEventListener("DOMContentLoaded", () => {
     for (const svg of document.querySelectorAll("svg:not([role])")) svg.setAttribute("role", "img");
     new ResizeObserver(check).observe(root);

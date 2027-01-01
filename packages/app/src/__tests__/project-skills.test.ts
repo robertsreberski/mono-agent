@@ -68,7 +68,7 @@ describe("managed project skills", () => {
       selectedSkills: ["mono-agent-memory"],
       skillDisclosure: "index",
     });
-    expect(PROJECT_SKILL_VERSION).toBe("2.3.0");
+    expect(PROJECT_SKILL_VERSION).toBe("2.4.0");
     expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
     await expect(access(join(dir, "skills", RETIRED, "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
     const memory = await readFile(join(dir, "skills", "mono-agent-memory", "SKILL.md"), "utf8");
@@ -87,6 +87,8 @@ describe("managed project skills", () => {
     expect(visuals).toContain("Let the page be as tall as its content; avoid `100vh`.");
     expect(visuals).toContain("Don't put a non-async module script before a classic `defer` script; embedding changes their run order.");
     expect(visuals).toContain("Use `flowchart TD` so flows read top-down");
+    expect(visuals).toContain("Sound starts after a tap");
+    expect(visuals).toContain('navigator.wakeLock.request("screen")');
     const manifest = JSON.parse(await readFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "utf8"));
     expect(manifest.skills["mono-agent-visuals"].sha256).toBe(createHash("sha256").update(visuals).digest("hex"));
   });
@@ -142,6 +144,25 @@ describe("managed project skills", () => {
     const drift = await checkManagedProjectSkills(dir);
     expect(drift.statuses).toContainEqual(expect.objectContaining({ name: "mono-agent-visuals", status: "modified" }));
     await expect(updateManagedProjectSkills(dir)).rejects.toThrow(/operator-modified/u);
+  });
+
+  it("rewrites only the changed visuals guide from the 2.3.0 bundle", async () => {
+    const dir = await scaffold();
+    const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
+    const manifest = JSON.parse(await readFile(ledger, "utf8"));
+    const visualsFile = join(dir, "skills", "mono-agent-visuals", "SKILL.md");
+    const older = (await readFile(visualsFile, "utf8")).replace(/version: [\d.]+/u, "version: 2.3.0").replace(/ Sound starts after a tap.*$/mu, "");
+    await writeFile(visualsFile, older);
+    manifest.version = "2.3.0";
+    manifest.skills["mono-agent-visuals"].sha256 = createHash("sha256").update(older).digest("hex");
+    await writeFile(ledger, JSON.stringify(manifest));
+    const browserFile = join(dir, "skills", "mono-agent-browser", "SKILL.md");
+    const original = await stat(browserFile);
+    expect((await checkManagedProjectSkills(dir)).statuses.map(item => item.status)).toEqual(["ready", "ready", "stale"]);
+    const result = await updateManagedProjectSkills(dir);
+    expect(result.updated).toEqual([expect.stringMatching(/mono-agent-visuals[\\/]SKILL.md$/u)]);
+    expect(await stat(browserFile)).toMatchObject({ ino: original.ino, mtimeMs: original.mtimeMs });
+    expect(await readFile(visualsFile, "utf8")).toContain("Sound starts after a tap");
   });
 
   it("rolls back the newly added skills if the old manifest cannot be replaced", async () => {

@@ -349,3 +349,84 @@ export const replyVisualTrees: BrowserCommand<[]> = async (context) => {
   const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
   return await Promise.all(frames.map(tree));
 };
+
+/**
+ * Sound in a visual. `navigator.audioSession` exists only in Safari; this
+ * gives it to every visual frame whose part id starts with `sound-`, before
+ * the frame script runs, and records what happens to media elements and
+ * AudioContexts in every visual frame. Installed once per page; frames of other ids
+ * only gain the record.
+ */
+const soundRecorded = new WeakSet<object>();
+const SOUND_RECORD = `(() => {
+  if (!/\\/(?:reply-attachments|uploads)\\/[^/]+\\/visual$/.test(location.pathname)) return;
+  const log = [];
+  const media = [];
+  Object.defineProperty(window, "__monoSound", { value: { log, media } });
+  if (location.pathname.includes("/sound-") && !("audioSession" in navigator)) {
+    Object.defineProperty(Navigator.prototype, "audioSession", { configurable: true, get: () => ({ type: "auto" }) });
+  }
+  const play = HTMLMediaElement.prototype.play;
+  const pause = HTMLMediaElement.prototype.pause;
+  HTMLMediaElement.prototype.play = function () {
+    if (!media.includes(this)) media.push(this);
+    log.push("play " + String(this.src).slice(0, 21) + (this.loop ? " loop" : "") + (navigator.userActivation && navigator.userActivation.isActive ? " in a tap" : ""));
+    return play.call(this);
+  };
+  HTMLMediaElement.prototype.pause = function () {
+    log.push("pause");
+    return pause.call(this);
+  };
+  const Native = window.AudioContext;
+  window.AudioContext = new Proxy(Native, {
+    construct(target, args, newTarget) {
+      log.push("construct");
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  Native.prototype.constructor = window.AudioContext;
+})();`;
+
+export const recordVisualSound: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  if (soundRecorded.has(context.page)) return;
+  soundRecorded.add(context.page);
+  await context.page.addInitScript(SOUND_RECORD);
+};
+
+const visualFrame = (context: Parameters<BrowserCommand<[]>>[0], id: string, nth = 0): Frame => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = (context.page as Page).frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname)
+    && new URL(frame.url(), "http://x").pathname.includes(`/${id}/`));
+  const frame = frames[nth];
+  if (frame === undefined) throw new Error(`No visual frame for ${id}`);
+  return frame;
+};
+
+/** A real click on a button inside one visual: a tap, with the user activation it brings. */
+export const tapInReplyVisual: BrowserCommand<[id: string, name: string, nth?: number]> = async (context, id, name, nth = 0) => {
+  await visualFrame(context, id, nth).getByRole("button", { name, exact: true }).click();
+};
+
+export interface VisualSoundReport {
+  readonly log: readonly string[];
+  /** Whether each media element the page or the script played is paused now. */
+  readonly paused: readonly boolean[];
+  readonly audioSession: boolean;
+  /** `AudioContext.prototype.resume` is still the browser's own function. */
+  readonly nativeResume: boolean;
+  /** What the page wrote into `#out`. */
+  readonly out: string;
+}
+
+export const visualSound: BrowserCommand<[id: string, nth?: number]> = async (context, id, nth = 0) =>
+  await visualFrame(context, id, nth).evaluate(`(() => {
+    const record = window.__monoSound || { log: [], media: [] };
+    return {
+      log: [...record.log],
+      paused: record.media.map((element) => element.paused),
+      audioSession: "audioSession" in navigator,
+      nativeResume: String(AudioContext.prototype.resume) === "function resume() { [native code] }",
+      out: (document.getElementById("out") || {}).textContent || "",
+    };
+  })()`) as VisualSoundReport;
