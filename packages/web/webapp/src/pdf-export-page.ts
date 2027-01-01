@@ -116,9 +116,10 @@ async function page(url: string, settleMs: number, quietMs: number): Promise<Box
   stage.append(view);
   await loaded;
   const start = performance.now();
-  // Load, then quiet: no diagram pending and no new height for `settleMs`;
-  // a page that keeps changing (a timer, an animation) is taken after `quietMs`.
-  while ((pending > 0 || performance.now() - Math.max(start, changed) < settleMs) && performance.now() - start < quietMs) await sleep(50);
+  // Load, then its diagrams, however long they take within the item's limit,
+  // then quiet: no new height for `settleMs`. A page that keeps changing (a
+  // timer, an animation) is taken after `quietMs`.
+  while (pending > 0 || (performance.now() - Math.max(start, changed) < settleMs && performance.now() - start < quietMs)) await sleep(50);
   return { ...(await boxOf(view)), reported };
 }
 
