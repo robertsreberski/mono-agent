@@ -26,11 +26,47 @@
 
 .file-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 1px; }
 /* As tall as a page at least, so the row keeps its height whatever shape page 1 turns out to have. */
-.file-row.has-page > .file-copy { min-height: 62px; }
+.file-sheet:not(.is-blank) + .file-copy { min-height: 62px; }
 .file-title { color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .file-meta { display: grid; font-size: 12.5px; line-height: 1.45; }
 .file-meta > span, .file-meta[data-room]::before { grid-area: 1 / 1; min-width: 0; }
 .file-meta[data-room]::before { visibility: hidden; content: attr(data-room); }
+
+/* A file that plays. Its sheet is Play, in the same column and the same ink
+   as a sheet of paper. Once started, its second line is the position: the time
+   so far, a track to drag, the length. The words it replaces keep their lines,
+   so nothing in the row moves. */
+.file-play { position: relative; width: 44px; height: 44px; flex: none; display: grid; place-items: center; margin-block: -2px; padding: 0; color: var(--accent); background: none; border: 0; border-radius: 50%; cursor: pointer; }
+.file-play::before, .file-play::after { position: absolute; inset: 2px; content: ""; border-radius: 50%; }
+.file-play::before { background: var(--surface-raised); border: 1px solid var(--line-strong); }
+.file-play:hover::before { background: var(--surface-hover); }
+.file-play.is-playing::before { border-color: var(--accent); }
+.file-play > svg { position: relative; }
+.file-play:focus-visible { outline-offset: -1px; }
+/* Waiting for sound: the ring turns. Not for a wait too short to see. */
+.file-play.is-loading::after { border: 1.5px solid transparent; border-top-color: var(--accent); opacity: 0; animation: file-play-turn 0.8s linear infinite, file-play-wait 0.2s 0.25s forwards; }
+@keyframes file-play-turn { to { transform: rotate(1turn); } }
+@keyframes file-play-wait { to { opacity: 1; } }
+
+.file-meta > span:has(+ .file-transport) { visibility: hidden; }
+.file-transport { display: flex; align-self: start; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; animation: file-transport-in 0.16s ease-out; }
+@keyframes file-transport-in { from { opacity: 0; } }
+/* The time so far is as wide as the length, so the track starts where it started. */
+.file-transport > [data-room]::before { height: 0; display: block; overflow: hidden; visibility: hidden; content: attr(data-room); }
+.file-track { position: relative; min-width: 0; flex: 1; align-self: stretch; cursor: pointer; touch-action: pan-y; }
+/* A thumb's target around a thin line. */
+.file-track::after { position: absolute; inset: -13px 0; content: ""; }
+.file-track::before, .file-track > i { position: absolute; top: calc(50% - 1px); left: 0; height: 2px; border-radius: 1px; content: ""; }
+.file-track::before { right: 0; background: var(--line-strong); }
+/* The knob stays inside the track at both ends. */
+.file-track > i { width: calc(10px + var(--played) * (100% - 10px)); background: var(--accent); transition: width 0.25s linear; }
+.file-track > i::after { position: absolute; top: -4px; right: 0; width: 10px; height: 10px; background: var(--accent); border-radius: 50%; content: ""; }
+.file-track[data-dragging] > i { transition: none; }
+.file-track[aria-disabled="true"] { cursor: default; }
+.file-track[aria-disabled="true"] > i { visibility: hidden; }
+/* Focus is drawn round the line, inside its own row of text. */
+.file-track:focus-visible { outline: 0; }
+.file-track:focus-visible::before { outline: 2px solid var(--accent); outline-offset: 5px; }
 
 /* Words are what to do next, in the accent; the Download mark is the same quiet mark at the end of every row. */
 .file-actions { display: flex; flex: none; align-items: center; }
@@ -47,7 +83,7 @@
 .file-action:disabled > svg { animation: pulse 1.2s ease-in-out infinite; }
 
 /* Under the row, in line with its title: only a failure is shown, and it stays. */
-.file-note { flex-basis: 100%; margin: 2px 0 1px 56px; color: var(--text-soft); font-size: 12.5px; line-height: 1.45; }
+.file-note { flex-basis: 100%; margin: 2px 0 1px; margin-inline-start: 56px; color: var(--text-soft); font-size: 12.5px; line-height: 1.45; }
 .file-note.is-unavailable { color: var(--danger); }
 
 /* A file that could not be shown is a line in the same list: quiet, not a red block. */
@@ -70,10 +106,20 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .file-sheet.is-loading, .file-action:disabled > svg { animation: none; }
+  /* Waiting is still told: the arc is there, and stands still. */
+  .file-play.is-loading::after { opacity: 1; animation: none; }
   .file-action:disabled { opacity: 0.5; }
 }
 @media (forced-colors: active) {
   .file-row, .file-sheet { border-color: CanvasText; }
   .file-action > svg { color: inherit; }
   .file-sheet.is-blank, .file-sheet.is-blank > path + path { fill: Canvas; stroke: CanvasText; }
+  .file-play { color: ButtonText; }
+  .file-play::before { background: Canvas; border-color: ButtonText; }
+  .file-play.is-loading::after { border-top-color: Highlight; }
+  .file-track::before { background: CanvasText; }
+  .file-track > i, .file-track > i::after { background: Highlight; }
+  /* Two system colours may be close: the played part is also the thicker one. */
+  .file-track > i { top: calc(50% - 2px); height: 4px; border-radius: 2px; }
+  .file-track > i::after { top: -3px; }
 }

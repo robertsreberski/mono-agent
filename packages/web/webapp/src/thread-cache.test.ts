@@ -258,6 +258,79 @@ describe("mergeMessages", () => {
     expect(cache.get("alpha-thread")?.messages[1]?.seq).toBe(9);
   });
 
+  describe("the address of the console's own copy of a reply file", () => {
+    const talk = (overrides: Partial<Extract<MessagePart, { type: "attachment" }>> = {}): MessagePart => ({
+      type: "attachment",
+      id: "talk-part",
+      artifactId: "artifact-talk",
+      name: "talk.mp3",
+      mediaType: "audio/mpeg",
+      sizeBytes: 2048,
+      integrityId: `sha256:${"a".repeat(64)}`,
+      ...overrides,
+    });
+    const address = "/api/v1/uploads/reply%3Aanswer%3Atalk-part/content";
+    const held = (cache: ReturnType<typeof createThreadCache>) => cache.get("alpha-thread")?.messages[0];
+
+    it("is taken from a projection at the same version, which the copy made afterwards does not move", () => {
+      const cache = createThreadCache();
+      const answer = message("answer", { seq: 4, parts: [{ type: "text", text: "Here it is" }, talk()] });
+      cache.upsertFull(detail([answer]));
+
+      // The message read again once the copy exists: the same `seq` and `updatedAt`.
+      const changed = cache.upsertMessage("alpha-thread", { ...answer, parts: [answer.parts[0]!, talk({ storedUrl: address })] });
+
+      expect(changed).toBe(true);
+      expect(held(cache)?.parts[1]).toEqual(talk({ storedUrl: address }));
+      // Nothing else is taken from an equal version: the text is the very part that was held.
+      expect(held(cache)?.parts[0]).toBe(answer.parts[0]);
+      // And the same answer a second time changes nothing.
+      const before = held(cache);
+      expect(cache.upsertMessage("alpha-thread", { ...answer, parts: [answer.parts[0]!, talk({ storedUrl: address })] })).toBe(false);
+      expect(held(cache)).toBe(before);
+    });
+
+    it("is taken by a whole-conversation read at the same version too", () => {
+      const answer = message("answer", { seq: 4, parts: [talk()] });
+      const merged = mergeMessages([answer], [{ ...answer, parts: [talk({ storedUrl: address })] }]);
+      expect(merged[0]?.parts[0]).toEqual(talk({ storedUrl: address }));
+      // A read that brings nothing new hands back the array that was held.
+      expect(mergeMessages(merged, [{ ...answer, parts: [talk({ storedUrl: address })] }])).toBe(merged);
+    });
+
+    it("is kept when a newer projection, read before the copy was made, replaces the message", () => {
+      const cache = createThreadCache();
+      const answer = message("answer", { seq: 4, parts: [{ type: "text", text: "Here it is" }, talk({ storedUrl: address })] });
+      cache.upsertFull(detail([answer]));
+
+      cache.upsertMessage("alpha-thread", message("answer", { seq: 5, parts: [{ type: "text", text: "Here it is, again" }, talk()] }));
+
+      expect(held(cache)?.seq).toBe(5);
+      expect(held(cache)?.parts).toEqual([{ type: "text", text: "Here it is, again" }, talk({ storedUrl: address })]);
+    });
+
+    it("never lets an older projection replace a newer message, and never moves to another file", () => {
+      const cache = createThreadCache();
+      const answer = message("answer", { seq: 5, parts: [{ type: "text", text: "The second take" }, talk()] });
+      cache.upsertFull(detail([answer]));
+
+      // Older, with an address: the message stays, and only the address of the very same file is taken.
+      cache.upsertMessage("alpha-thread", message("answer", { seq: 4, parts: [{ type: "text", text: "The first take" }, talk({ storedUrl: address })] }));
+      expect(held(cache)?.seq).toBe(5);
+      expect(held(cache)?.parts).toEqual([{ type: "text", text: "The second take" }, talk({ storedUrl: address })]);
+
+      // The same place holding different bytes is another file: its address is not this one's.
+      const other = createThreadCache();
+      other.upsertFull(detail([answer]));
+      const changed = other.upsertMessage("alpha-thread", {
+        ...answer,
+        parts: [answer.parts[0]!, talk({ integrityId: `sha256:${"b".repeat(64)}`, storedUrl: address })],
+      });
+      expect(changed).toBe(false);
+      expect(held(other)).toBe(answer);
+    });
+  });
+
   it("keeps paged-in history older than a window read and drops in-window deletions", () => {
     const older = message("older", { createdAt: "2026-08-14T07:00:00.000Z" });
     const kept = message("kept", { createdAt: "2026-08-14T08:00:00.000Z" });

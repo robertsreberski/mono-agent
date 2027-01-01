@@ -29,10 +29,10 @@ const metaLine = (pieces: readonly (string | undefined)[]): string =>
 
 /**
  * One file, wherever it is: in an answer, below it, or sent by a person. A
- * sheet of paper (page 1 of a PDF, blank otherwise), the title over
- * `Kind · size`, and what can be done with it.
+ * sheet of paper (page 1 of a PDF, Play for audio, blank otherwise), the title
+ * over `Kind · size`, and what can be done with it.
  */
-export function FileRow({ ref, label, sheet, title, name, meta, room, actions, note }: {
+export function FileRow({ ref, label, sheet, title, name, meta, room, instead, actions, note }: {
   readonly ref?: Ref<HTMLElement>;
   readonly label: string;
   readonly sheet?: ReactNode;
@@ -42,15 +42,17 @@ export function FileRow({ ref, label, sheet, title, name, meta, room, actions, n
   readonly meta: readonly (string | undefined)[];
   /** The longest `meta` is going to be, when part of it is still to come: its lines are kept free. */
   readonly room?: readonly (string | undefined)[] | undefined;
+  /** Shown in place of `meta`, whose lines it keeps: a playing file's position. */
+  readonly instead?: ReactNode;
   readonly actions?: ReactNode;
   readonly note?: ReactNode;
 }) {
   return (
-    <section ref={ref} className={sheet === undefined ? "file-row" : "file-row has-page"} aria-label={label}>
+    <section ref={ref} className="file-row" aria-label={label}>
       {sheet ?? BLANK_SHEET}
       <span className="file-copy">
         <strong className="file-title" {...(title === name ? {} : { title: name })}>{title}</strong>
-        <span className="file-meta" {...(room === undefined ? {} : { "data-room": metaLine(room) })}><span>{metaLine(meta)}</span></span>
+        <span className="file-meta" {...(room === undefined ? {} : { "data-room": metaLine(room) })}><span>{metaLine(meta)}</span>{instead}</span>
       </span>
       {actions !== undefined && <span className="file-actions">{actions}</span>}
       {note}

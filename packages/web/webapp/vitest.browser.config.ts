@@ -7,6 +7,7 @@ import { checkAgentLogos } from "./scripts/agent-logo-browser-command";
 import { checkChromeExtension } from "./scripts/chrome-extension-browser-command";
 import { checkDiagramRenderer } from "./scripts/diagram-browser-command";
 import { checkPdfServer } from "./scripts/pdf-browser-command";
+import { checkAudioServer, replyAudioRequests, routeReplyAudio, tapReplyAudio } from "./scripts/reply-audio-browser-command";
 import { checkVisualServer, focusInsideReplyVisual, replyVisualTrees, inspectReplyVisuals, pressEscapeInReplyVisual, reachEndOfReplyVisuals, recordVisualSound, replyVisualRequests, routeReplyVisuals, tapInReplyVisual, visualSound } from "./scripts/reply-visual-browser-command";
 import { checkExtensionEmbed } from "./scripts/extension-embed-browser-command";
 import { checkStableExtensionReload } from "./scripts/stable-extension-browser-command";
@@ -403,10 +404,16 @@ export default defineConfig({
         ...(process.env.WEBAPP_TEST_WEBKIT === "1" ? [{
           browser: "webkit" as const,
           name: "webkit-chat",
-          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/components/ReplyDiagram.browser.test.tsx", "src/components/ReplyVisual.browser.test.tsx", "src/components/ReplyPdf.browser.test.tsx"],
-          exclude: ["src/**/!(ComposerCommands|Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies|ReplyDiagram|ReplyVisual|ReplyPdf).browser.test.tsx"],
+          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/components/ReplyDiagram.browser.test.tsx", "src/components/ReplyVisual.browser.test.tsx", "src/components/ReplyPdf.browser.test.tsx", "src/components/ReplyAudio.browser.test.tsx"],
+          exclude: ["src/**/!(ComposerCommands|Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies|ReplyDiagram|ReplyVisual|ReplyPdf|ReplyAudio).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
+        // Pictures of the audio player, opt-in: two device pixels to one, for a thumb and for a mouse.
+        ...(process.env.VITE_AUDIO_SHOTS ? [true, false].map((hasTouch) => ({
+          browser: "chromium" as const, name: hasTouch ? "chromium-audio-phone" : "chromium-audio-desktop",
+          include: ["src/components/ReplyAudio.browser.test.tsx"], exclude: ["src/**/!(ReplyAudio).browser.test.tsx"],
+          context: { viewport: { width: 1440, height: 2000 }, deviceScaleFactor: 2, hasTouch },
+        })) : []),
         ...(process.env.WEBAPP_AGENT_SETTINGS_TOUCH_CAPTURE === "1" ? [{
           browser: "chromium" as const, name: "chromium-settings-capture",
           include: ["src/Capabilities.browser.test.tsx"], exclude: ["src/**/!(Capabilities).browser.test.tsx"],
@@ -443,13 +450,13 @@ export default defineConfig({
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/agent-settings/SubagentsSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx", "src/SettingsDesignSystem.browser.test.tsx"],
-          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|SubagentsSettings|Compaction|SettingsDesignSystem).browser.test.tsx"],
+          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/agent-settings/SubagentsSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx", "src/SettingsDesignSystem.browser.test.tsx", "src/components/ReplyAudio.browser.test.tsx"],
+          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|SubagentsSettings|Compaction|SettingsDesignSystem|ReplyAudio).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkDiagramRenderer, checkPdfServer, checkVisualServer, recordVisualSound, tapInReplyVisual, visualSound, replyVisualTrees, pressEscapeInReplyVisual, reachEndOfReplyVisuals, routeReplyVisuals, replyVisualRequests, inspectReplyVisuals, focusInsideReplyVisual, emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkDiagramRenderer, checkPdfServer, checkAudioServer, routeReplyAudio, replyAudioRequests, tapReplyAudio, checkVisualServer, recordVisualSound, tapInReplyVisual, visualSound, replyVisualTrees, pressEscapeInReplyVisual, reachEndOfReplyVisuals, routeReplyVisuals, replyVisualRequests, inspectReplyVisuals, focusInsideReplyVisual, emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

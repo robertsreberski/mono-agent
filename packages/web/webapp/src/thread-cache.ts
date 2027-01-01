@@ -195,6 +195,34 @@ const isNewerMessage = (incoming: WebMessage, held: WebMessage): boolean => {
 };
 
 /**
+ * `kept`, with the address of the console's own copy of each file that only
+ * `other` knows.
+ *
+ * The copy of a reply file is made after its message is written and does not
+ * move the message's version. So a projection at the SAME version can be the
+ * first to bring an address, and a newer one read before the copy was made
+ * does not have it. Whichever projection is kept takes the address the other
+ * one has, and only for the very same file: the version decides everything
+ * else. The same object is returned when there is nothing to take.
+ */
+const keepStoredAddresses = (kept: WebMessage, other: WebMessage): WebMessage => {
+  let parts: MessagePart[] | undefined;
+  kept.parts.forEach((part, index) => {
+    if (part.type !== "attachment" || part.storedUrl !== undefined) return;
+    const known = other.parts.find((candidate) => candidate.type === "attachment"
+      && candidate.storedUrl !== undefined
+      && candidate.id === part.id
+      && candidate.artifactId === part.artifactId
+      && candidate.integrityId === part.integrityId
+      && candidate.sizeBytes === part.sizeBytes);
+    if (known?.type === "attachment" && known.storedUrl !== undefined) {
+      (parts ??= [...kept.parts])[index] = { ...part, storedUrl: known.storedUrl };
+    }
+  });
+  return parts === undefined ? kept : { ...kept, parts };
+};
+
+/**
  * The later of two projections of one conversation, by the SERVER's revision.
  *
  * Ordered by the revision and not by arrival, because two answers about one row
@@ -708,9 +736,9 @@ export const mergeMessages = (
   const chosen = (message: WebMessage): WebMessage => {
     const previous = heldById.get(message.id);
     if (previous === undefined) return message;
-    if (!isNewerMessage(message, previous)) return previous;
+    if (!isNewerMessage(message, previous)) return keepStoredAddresses(previous, message);
     const parts = restoreRepairs(previous.parts, message.parts, repaired);
-    return parts === message.parts ? message : { ...message, parts };
+    return keepStoredAddresses(parts === message.parts ? message : { ...message, parts }, previous);
   };
   const settle = (result: readonly WebMessage[]): readonly WebMessage[] =>
     (result.length === held.length && result.every((message, index) => message === held[index])
@@ -1205,8 +1233,8 @@ export const createThreadCache = (
       const held = entry.messages[index];
       if (held === undefined) return entry;
       const next = options.replace === true || isNewerMessage(message, held)
-        ? message
-        : held;
+        ? keepStoredAddresses(message, held)
+        : keepStoredAddresses(held, message);
       if (next === held) return entry;
       const parts = restoreRepairs(held.parts, next.parts, entry.repairedToolCallIds);
       const messages = [...entry.messages];

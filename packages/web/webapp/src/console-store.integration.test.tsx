@@ -7452,6 +7452,34 @@ describe("ConsoleStoreProvider integration", () => {
       expect(vi.mocked(api.thread).mock.calls.length).toBe(conversationReads);
     });
 
+    it("learns the address of a reply file's copy made after the answer was on screen", async () => {
+      const talk = {
+        type: "attachment" as const,
+        id: "talk-part",
+        artifactId: "artifact-talk",
+        name: "talk.mp3",
+        mediaType: "audio/mpeg",
+        sizeBytes: 2048,
+        integrityId: `sha256:${"a".repeat(64)}`,
+      };
+      const answer = streamed("m1", "Here it is", { status: "complete", seq: 4, parts: [{ type: "text", text: "Here it is" }, talk] });
+      seedTwo([answer]);
+      const store = await openedOnAlpha();
+      const reads = vi.mocked(api.thread).mock.calls.length;
+      const storedUrl = "/api/v1/uploads/reply%3Am1%3Atalk-part/content";
+      // The copy is finished: the service says the message changed, and answers
+      // it at the version this tab already holds.
+      vi.mocked(api.message).mockResolvedValue({ ...answer, parts: [answer.parts[0]!, { ...talk, storedUrl }] });
+
+      emit("message.changed", { threadId: alpha.id, payload: { messageId: "m1", updatedAt: answer.updatedAt } });
+
+      await waitFor(() => expect(store.current.detail?.messages[0]?.parts[1]).toEqual({ ...talk, storedUrl }));
+      expect(store.current.detail?.messages[0]?.seq).toBe(4);
+      expect(api.message).toHaveBeenCalledTimes(1);
+      // The one message, never the conversation around it.
+      expect(vi.mocked(api.thread).mock.calls.length).toBe(reads);
+    });
+
     it("consumes a status-only write so the next one still applies", async () => {
       seedTwo();
       const store = await openedOnAlpha();

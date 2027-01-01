@@ -192,7 +192,7 @@ export const checkPdfServer: BrowserCommand<[bootstrap: object, detail: object, 
 };
 
 /** The synthetic thread data; the console's own files go to the real server unless `stored` answers them. */
-async function serveThread(page: Page, bootstrap: object, detail: object, stored: (path: string) => Promise<Buffer | undefined>): Promise<void> {
+export async function serveThread(page: Page, bootstrap: object, detail: object, stored: (path: string) => Promise<Buffer | undefined>): Promise<void> {
   const thread = (detail as { thread: { id: string } }).thread;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;

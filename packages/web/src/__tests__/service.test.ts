@@ -4609,6 +4609,35 @@ describe("WebService", () => {
     expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
   });
 
+  it("keeps audio as a document, so it plays from the console's own copy while the agent is stopped", async () => {
+    const image = replyImage();
+    const service = await createService({
+      fetchImpl: operatorFetch(imageTurn(image, { mediaType: "audio/mpeg", name: "talk.mp3" })),
+    });
+    const thread = service.createThread("agent-one");
+    const told: string[] = [];
+    service.subscribe((event) => {
+      // Only what is said once the copy exists counts.
+      const messageId = (event.payload as { readonly messageId?: string } | undefined)?.messageId;
+      if (event.type === "message.changed" && messageId !== undefined
+        && service.store.storedReplyAttachment(messageId, "cover-part") !== undefined) told.push(messageId);
+    });
+    await service.startTurn(thread.id, { text: "read it to me" });
+    await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
+    const messageId = service.thread(thread.id).messages.at(-1)!.id;
+    await waitFor(() => service.store.storedReplyAttachment(messageId, "cover-part") !== undefined);
+    // An open console is told the message changed, so it reads the copy's address without a reload.
+    await waitFor(() => told.includes(messageId));
+    expect(service.message(thread.id, messageId).parts.find((candidate) => candidate.type === "attachment")?.storedUrl).toBeDefined();
+
+    // The upload route serves this type as audio and in ranges, and as nothing that runs.
+    const stored = service.store.storedReplyAttachment(messageId, "cover-part")!;
+    expect(stored).toMatchObject({ kind: "document", contentType: "audio/mpeg", origin: "reply" });
+    const part = service.thread(thread.id).messages.at(-1)!.parts
+      .find((candidate) => candidate.type === "attachment")!;
+    expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
+  });
+
   it("leaves the turn and the capability path intact when the image cannot be fetched", async () => {
     const image = replyImage();
     const service = await createService({

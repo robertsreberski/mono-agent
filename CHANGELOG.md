@@ -18,6 +18,14 @@
   mode, and keep the screen on with `navigator.wakeLock`. A page that starts
   Web Audio in a tap gets a silent media element in Safari alongside it,
   paused again once none of its audio runs; other browsers are unchanged.
+- Play an agent's audio file in the web console where the answer places it:
+  a file row with Play, which on one press shows the time so far, a track to
+  skip along and the length, with Download where every row has it. Nothing is
+  fetched before the press, one file plays at a time, and it stops when you
+  leave the conversation. The console keeps its own copy of MP3, M4A, AAC,
+  WAV, Ogg, WebM and FLAC files up to 20 MiB and serves it in ranges. Agents
+  now name `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, `.oga`, `.opus` and `.flac`
+  files as audio; a `.webm` file plays when the agent names it `audio/webm`.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

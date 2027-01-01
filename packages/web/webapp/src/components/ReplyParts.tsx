@@ -23,8 +23,9 @@ import type { McpAppPart, McpAppResource, MessagePart } from "../types";
 import { Icon } from "./Icon";
 import { ImageTile, PictureSlot } from "./ImageGallery";
 import { useReplyAttachmentAccess } from "./reply-access";
-import { isReplyImage, isReplyPdf, isReplySvg, isReplyVisual } from "./reply-image";
+import { isReplyAudio, isReplyImage, isReplyPdf, isReplySvg, isReplyVisual } from "./reply-image";
 import { type DownloadState, type FileDownload, FileDownloadAction, FileNote, FileRow } from "./FileRow";
+import { ReplyAudio } from "./ReplyAudio";
 import { ReplyPdf } from "./ReplyPdf";
 import { rememberFigureSize } from "../figure-sizes";
 import {
@@ -329,7 +330,7 @@ const TERMINAL_ATTACHMENT_ERROR_MESSAGES = new Map([
   ["reply_part_not_found", "This file is no longer available."],
 ]);
 
-const attachmentDownloadFailure = (error: unknown): Pick<AttachmentDownloadFeedback, "state" | "status"> => {
+export const attachmentDownloadFailure = (error: unknown): Pick<AttachmentDownloadFeedback, "state" | "status"> => {
   if (isReplyAccessExpired(error)) {
     return { state: "expired", status: "Download access expired. Refresh and try again." };
   }
@@ -937,6 +938,11 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
   // there is genuinely no way back to.
   /** The console's own durable copy, which a download uses before asking the agent. */
   const storedCopy = part?.storedUrl !== undefined && STORED_REPLY_IMAGE_PATH.test(part.storedUrl) ? part.storedUrl : undefined;
+  // "Unavailable" was said of the agent's file. The console's own copy, made
+  // since, is another way to it.
+  useEffect(() => {
+    if (storedCopy !== undefined) setDownloadFeedback((current) => current?.state === "unavailable" ? null : current);
+  }, [storedCopy]);
   const unavailable = (contentUrl === undefined && !canMintAccess && storedCopy === undefined)
     || downloadState === "unavailable";
   const downloadStatus = unavailable
@@ -1104,6 +1110,8 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
     },
     /** The file's bytes, for a PDF drawn in the console. */
     readBytes,
+    /** The console's own copy by its address, which audio is played from. */
+    storedCopy,
     lean,
     gatedByTap,
     requestImage,
@@ -1251,7 +1259,10 @@ function ReplyFile({
         </button>;
   }
 
-  return <FileCard part={part} file={file} {...(title === undefined ? {} : { title })} />;
+  // Audio plays where it stands. Keyed by the file, so another one in this place starts at rest.
+  return isReplyAudio(part.mediaType) && !file.unavailable
+    ? <ReplyAudio key={file.identity} part={part} file={file} {...(title === undefined ? {} : { title })} />
+    : <FileCard part={part} file={file} {...(title === undefined ? {} : { title })} />;
 }
 
 /** What one reply file can do, as `useReplyAttachment` returns it. */
