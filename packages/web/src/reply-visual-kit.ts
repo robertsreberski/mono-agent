@@ -198,7 +198,9 @@ export const VISUAL_FRAME_JS = `(() => {
     return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
   };
   let settled = false;
-  const paper = window.name === "${PAPER_FRAME_NAME}";
+  // Nested pages get this script with the mark on it; their frames keep their own names.
+  const paper = window.name === "${PAPER_FRAME_NAME}" || (script !== null && script.dataset.paper !== undefined);
+  if (paper && script) script.dataset.paper = "";
   let steps = 30;
   let taken = 0;
   let allowed = 3;
@@ -319,7 +321,6 @@ export const VISUAL_FRAME_JS = `(() => {
     const page = frame.getAttribute("srcdoc");
     if (page === null || assigned.get(frame) === page) return;
     frame.setAttribute("data-mono-visual", "");
-    if (paper) frame.name = window.name;
     // A new page starts from the starting height, like a top-level load.
     frame.style.removeProperty("height");
     // Already ours, as in a copy of an adopted frame: never wrapped twice.

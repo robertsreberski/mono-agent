@@ -107,7 +107,8 @@ try {
     // Rows that keep arriving for two seconds: the last ones belong on paper too.
     const arriving = "<div id=\"rows\"></div><script>let count = 0; const timer = setInterval(() => { count += 1; if (count === 34) clearInterval(timer); "
       + "document.getElementById(\"rows\").insertAdjacentHTML(\"beforeend\", \"<div style='height:20px'>Row</div>\"); }, 60);</script>";
-    const nested = `<iframe srcdoc="${arriving.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe>`;
+    // Its name is the page's own: a page that loses it says so, and is taller.
+    const nested = `<iframe name="preview" srcdoc="${arriving.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe><script>addEventListener("load", () => { if (!document.querySelector("iframe[name=preview]")) document.body.append("Name lost"); });</script>`;
     // About 6,000 px, all of it on paper.
     const beds = Array.from({ length: 80 }, (_, index) => `<section style="padding:12px 0;border-bottom:1px solid #ddd"><b>Bed ${index + 1}</b>`
       + "<p style=\"margin:4px 0\">Rows of fictional herbs.</p></section>").join("");
