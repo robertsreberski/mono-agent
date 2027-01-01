@@ -147,14 +147,14 @@ describe("managed project skills", () => {
     await expect(updateManagedProjectSkills(dir)).rejects.toThrow(/operator-modified/u);
   });
 
-  it("rewrites only the changed visuals guide from the 2.3.0 bundle", async () => {
+  it.each(["2.3.0", "2.4.0"])("rewrites only the changed visuals guide from the %s bundle", async (version) => {
     const dir = await scaffold();
     const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
     const manifest = JSON.parse(await readFile(ledger, "utf8"));
     const visualsFile = join(dir, "skills", "mono-agent-visuals", "SKILL.md");
-    const older = (await readFile(visualsFile, "utf8")).replace(/version: [\d.]+/u, "version: 2.3.0").replace(/ Sound starts after a tap.*$/mu, "");
+    const older = (await readFile(visualsFile, "utf8")).replace(/version: [\d.]+/u, `version: ${version}`).replace(/ Sound starts after a tap.*$/mu, "");
     await writeFile(visualsFile, older);
-    manifest.version = "2.3.0";
+    manifest.version = version;
     manifest.skills["mono-agent-visuals"].sha256 = createHash("sha256").update(older).digest("hex");
     await writeFile(ledger, JSON.stringify(manifest));
     const browserFile = join(dir, "skills", "mono-agent-browser", "SKILL.md");

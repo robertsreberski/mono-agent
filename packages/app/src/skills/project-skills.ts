@@ -25,8 +25,8 @@ export const PROJECT_SKILL_VERSION = "2.5.0";
 // A bundle addition must not rewrite unchanged skills.
 const MEMORY_SKILL_VERSION = "2.0.0";
 const BROWSER_SKILL_VERSION = "2.2.0";
-// The bundle before the visuals guide last changed; only that guide is stale in it.
-const PREVIOUS_VISUALS_BUNDLE_VERSION = "2.3.0";
+// Bundles that differ from this one only in the visuals guide: only that guide is stale in them.
+const PREVIOUS_VISUALS_BUNDLE_VERSIONS: readonly string[] = ["2.3.0", "2.4.0"];
 export const PROJECT_SKILL_MANIFEST_PATH = "skills/.mono-agent-managed.json";
 
 const PROJECT_SKILL_NAMES = [
@@ -259,7 +259,7 @@ export function managedProjectSkillFiles(): readonly GeneratedFile[] {
 
 function isCurrentSkillVersion(name: ProjectSkillName, version: string | undefined): boolean {
   return version === PROJECT_SKILL_VERSION
-    || ((version === BROWSER_SKILL_VERSION || version === PREVIOUS_VISUALS_BUNDLE_VERSION) && name !== "mono-agent-visuals")
+    || (version !== undefined && (version === BROWSER_SKILL_VERSION || PREVIOUS_VISUALS_BUNDLE_VERSIONS.includes(version)) && name !== "mono-agent-visuals")
     || (version === MEMORY_SKILL_VERSION && name === "mono-agent-memory");
 }
 

@@ -223,7 +223,7 @@ describe("reply artifact publication", () => {
       "Skip them for short answers and routine coding.",
       `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder.`,
       "Use this form for every file you hand over, PDFs and spreadsheets included: an ordinary link to a local file sends nothing.",
-      "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded) and should fill 100% width with no outer side padding, because the layout already adds it; PDFs open in a reader and other files become download cards; a ```mermaid block draws a diagram.",
+      "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded) and should fill 100% width, with no outer max-width, centring or side padding, because the layout already sets the width and spacing; PDFs open in a reader and other files become download cards; a ```mermaid block draws a diagram.",
       "Reference only files meant for everyone receiving this reply.",
       ...(available ? ["For polished visuals, load the `mono-agent-visuals` skill once."] : []),
     ].join(" "));

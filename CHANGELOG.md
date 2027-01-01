@@ -26,8 +26,8 @@
   WAV, Ogg, WebM and FLAC files up to 20 MiB and serves it in ranges. Agents
   now name `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, `.oga`, `.opus` and `.flac`
   files as audio; a `.webm` file plays when the agent names it `audio/webm`.
-- Tell agents to let HTML visuals fill the width, with no outer side padding:
-  the console already adds that space.
+- Tell agents to let HTML visuals fill the width, with no outer maximum
+  width, centring or side padding: the console already sets that space.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 
