@@ -129,7 +129,7 @@ html { padding: 4px; overflow-y: hidden; }
 :where(body) { margin: 0; }
 :where(iframe[data-mono-visual]) { display: block; width: 100%; border: 0; }`;
 
-/** The name of the frame the PDF export draws a page in; `pdf-export-page.ts` sets the same one. */
+/** The name of the frame the PDF export draws a page in. */
 export const PAPER_FRAME_NAME = "mono-visual-paper";
 
 /**

@@ -1,4 +1,5 @@
 import { diagramTitle } from "../../src/diagram-title.js";
+import { PAPER_FRAME_NAME } from "../../src/reply-visual-kit.js";
 import { diagramErrorLine, diagramTheme, renderDiagram } from "./diagram-renderer";
 
 /**
@@ -85,8 +86,8 @@ async function page(url: string, settleMs: number, quietMs: number): Promise<Box
   view.setAttribute("sandbox", "allow-scripts");
   view.referrerPolicy = "no-referrer";
   view.title = "Page";
-  // `PAPER_FRAME_NAME` in reply-visual-kit.ts: every height is reported at once, nested pages' too.
-  view.name = "mono-visual-paper";
+  // Every height is reported at once, nested pages' too.
+  view.name = PAPER_FRAME_NAME;
   view.style.cssText = `display:block;width:${WIDTH}px;height:${PAGE_START_HEIGHT}px;border:0;background:transparent`;
   let reported = 0;
   let changed = 0;

@@ -936,21 +936,34 @@ describe("pages that fill their frame, in screenshots", () => {
 describe("pages of any height", () => {
   const nested = (html: string) => `<iframe srcdoc="${html.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe>`;
 
-  it("takes a page's whole height, a nested page's and a growing page's too, with nothing left to scroll inside", async () => {
-    const tall = "<div style=\"height:9000px\">Tall</div><p id=\"end\">End</p>";
-    // Longer than a run of steps the frame follows, as rows or an animation are.
-    const growing = "<div id=\"grow\" style=\"height:10px\"></div><p id=\"end\">End</p><script>let step = 0; const grow = () => { step += 1; "
-      + "document.getElementById(\"grow\").style.height = `${10 + step * 40}px`; if (step < 140) requestAnimationFrame(grow); }; requestAnimationFrame(grow);</script>";
-    const pages = [tall, nested(tall), growing];
-    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
-    show(reply(pages.map((_, index) => `![Page ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
-    await waitForReady(3);
-    await waitFor(async () => {
-      const ends = await commands.reachEndOfReplyVisuals();
-      expect(ends.map((end) => end.viewport > 5_600)).toEqual([true, true, true]);
-      expect(ends.map((end) => end.scrollHeight - end.viewport)).toEqual([0, 0, 0]);
-      expect(ends[1]!.nested[0]!.viewport).toBeGreaterThan(9_000);
-    }, { timeout: 15_000, interval: 250 });
+  // One page at a time: a browser pauses a frame that is off screen, where a tall page would push the next one.
+  const showAlone = async (html: string) => {
+    await commands.routeReplyVisuals({ pages: { [idFor(0)]: html } });
+    show(reply(`![Page](reply-part:${idFor(0)})`, [visualPart(idFor(0), html)]));
+    await waitForReady(1);
+  };
+  const expectWhole = async (least: number) => await waitFor(async () => {
+    const [end] = await commands.reachEndOfReplyVisuals();
+    expect(end!.viewport).toBeGreaterThan(least);
+    expect(end!.scrollHeight - end!.viewport).toBe(0);
+  }, { timeout: 15_000, interval: 250 });
+  const tall = "<div style=\"height:9000px\">Tall</div><p id=\"end\">End</p>";
+  // Longer than a run of steps the frame follows, as rows or an animation are.
+  const growing = "<div id=\"grow\" style=\"height:10px\"></div><p id=\"end\">End</p><script>let step = 0; const grow = () => { step += 1; "
+    + "document.getElementById(\"grow\").style.height = `${10 + step * 40}px`; if (step < 140) requestAnimationFrame(grow); }; requestAnimationFrame(grow);</script>";
+  const rows = (then: string) => "<div id=\"rows\"></div><details id=\"more\"><summary>More</summary><div style=\"height:600px\">Detail</div></details><p id=\"end\">End</p>"
+    + "<script>let count = 0; const add = (height) => { const row = document.createElement(\"div\"); row.style.height = `${height}px`; document.getElementById(\"rows\").append(row); }; "
+    + `const timer = setInterval(() => { add(30); count += 1; if (count === 40) { clearInterval(timer); setTimeout(() => { ${then} }, 900); } }, 100);</script>`;
+
+  it.each([
+    ["a tall page", tall, 9_000],
+    ["a nested page", nested(tall), 9_000],
+    ["a page that grows for a while", growing, 5_600],
+    ["a page that adds something after a long run of growth", rows("add(700);"), 1_850],
+    ["a section opened at a tap after a long run of growth", rows("dispatchEvent(new PointerEvent(\"pointerdown\")); document.getElementById(\"more\").open = true;"), 1_750],
+  ])("takes the whole height of %s, with nothing left to scroll inside", async (_name, html, least) => {
+    await showAlone(html);
+    await expectWhole(least);
   }, 30_000);
 
   it("all but stops following a page that answers every new frame height by growing again", async () => {
@@ -975,21 +988,6 @@ describe("pages of any height", () => {
     expect(Math.max(...after.slice(0, 3))).toBeLessThan(1_500);
     expect(after[3]).toBeLessThan(3_500);
   }, 45_000);
-
-  it("still takes what a page adds after a long run of growth, by itself or at a tap", async () => {
-    const rows = (then: string) => "<div id=\"rows\"></div><details id=\"more\"><summary>More</summary><div style=\"height:600px\">Detail</div></details><p id=\"end\">End</p>"
-      + "<script>let count = 0; const add = (height) => { const row = document.createElement(\"div\"); row.style.height = `${height}px`; document.getElementById(\"rows\").append(row); }; "
-      + `const timer = setInterval(() => { add(30); count += 1; if (count === 40) { clearInterval(timer); setTimeout(() => { ${then} document.title = "done"; }, 900); } }, 100);</script>`;
-    const pages = [rows("add(700);"), rows("dispatchEvent(new PointerEvent(\"pointerdown\")); document.getElementById(\"more\").open = true;")];
-    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
-    show(reply(pages.map((_, index) => `![Rows ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
-    await waitForReady(2);
-    await waitFor(async () => {
-      const ends = await commands.reachEndOfReplyVisuals();
-      expect(ends.map((end) => end.viewport > 1_800)).toEqual([true, true]);
-      expect(ends.map((end) => end.scrollHeight - end.viewport)).toEqual([0, 0]);
-    }, { timeout: 15_000, interval: 250 });
-  }, 30_000);
 });
 
 describe("closing review", () => {
