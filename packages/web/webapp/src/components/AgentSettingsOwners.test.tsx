@@ -868,6 +868,79 @@ describe("SettingsHarness", () => {
     expect(screen.queryByText("NEWER INVALID START")).not.toBeInTheDocument();
   });
 
+  describe.each(["auth", "check"] as const)("%s polling error recovery", (kind) => {
+    const responses = ["successful", "resource-absent"] as const;
+    const absent = new ApiError("Flow expired", 404, "provider_auth_not_found");
+    const cancelName = kind === "auth" ? "Cancel authentication" : "Cancel live provider checks";
+    const get = kind === "auth" ? apiMock.providerAuthSession : apiMock.providerAuthCheck;
+
+    beforeEach(async () => {
+      storeMock.selectedAgent = agent("alpha", { label: "Alpha", supportsProviderAuth: true, supportsProviderAuthChecks: true });
+      apiMock.providerAuthStatus.mockResolvedValue(providerAuthStatusSnapshot("not_verified"));
+      const active = kind === "auth"
+        ? { ...sessionSnapshot("active-flow", "Waiting for credentials"), providerId: "opencode-go" }
+        : { ...completedProviderAuthCheck(), id: "active-flow", state: "running", results: [] };
+      const begin = kind === "auth" ? apiMock.beginProviderAuth : apiMock.beginProviderAuthCheck;
+      begin.mockResolvedValueOnce(active);
+      serveProviderPolls(kind, active);
+      render(<SettingsHarness open onClose={vi.fn()} />);
+      const start = await findStartButton(kind === "auth" ? "Re-authenticate" : "Check access");
+      vi.useFakeTimers();
+      await act(async () => { fireEvent.click(start); });
+      expect(screen.getByRole("button", { name: cancelName })).toBeVisible();
+    });
+
+    if (kind === "auth") {
+      it.each(responses)("keeps a failed replacement start error after a %s poll", async (response) => {
+        const message = "Could not restart authentication";
+        apiMock.beginProviderAuth.mockRejectedValueOnce(new Error(message));
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Re-authenticate/u })); });
+        expect(screen.getByRole("alert")).toHaveTextContent(message);
+        expect(get).not.toHaveBeenCalled();
+
+        if (response === "resource-absent") get.mockRejectedValueOnce(absent);
+        await advanceProviderPolls();
+
+        expect(get).toHaveBeenCalledExactlyOnceWith("alpha", "active-flow", expect.any(AbortSignal));
+        const alert = screen.queryByRole("alert");
+        expect(alert).toBeVisible();
+        expect(alert).toHaveTextContent(message);
+        if (response === "resource-absent") {
+          expect(screen.queryByRole("button", { name: cancelName })).not.toBeInTheDocument();
+        } else {
+          expect(screen.getByRole("button", { name: cancelName })).toBeVisible();
+        }
+      });
+
+      it("clears a cancel error when the same sign-in succeeds on the next poll", async () => {
+        apiMock.cancelProviderAuth.mockRejectedValueOnce(new Error("Cancel response lost"));
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: cancelName })); });
+        expect(apiMock.cancelProviderAuth).toHaveBeenCalledExactlyOnceWith("alpha", "active-flow");
+        expect(screen.getByRole("alert")).toHaveTextContent("Cancel response lost");
+        expect(get).not.toHaveBeenCalled();
+
+        get.mockResolvedValueOnce({ ...successfulProviderAuthSession(), id: "active-flow" });
+        await advanceProviderPolls();
+
+        expect(get).toHaveBeenCalledExactlyOnceWith("alpha", "active-flow", expect.any(AbortSignal));
+        expect(screen.getByRole("button", { name: "Close authentication" })).toBeVisible();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+    }
+
+    it.each(responses)("clears a poll error after a %s poll", async (response) => {
+      get.mockRejectedValueOnce(new Error("Temporary poll failure"));
+      await advanceProviderPolls();
+      expect(screen.getByText("Temporary poll failure", { selector: '[role="alert"]' })).toBeVisible();
+
+      if (response === "resource-absent") get.mockRejectedValueOnce(absent);
+      await advanceProviderPolls();
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  });
+
   it("does not let stale input or cancel completion overwrite a replacement session", async () => {
     storeMock.selectedAgent = agent("alpha", { label: "Alpha", supportsProviderAuth: true });
     const method = { authType: "api_key", strategy: "api_key_prompt", label: "API key", recommended: true } as const;
