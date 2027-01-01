@@ -52,15 +52,18 @@ export interface DrawPdfPicturesOptions {
 }
 
 class ItemTimeout extends Error {}
+class OverBudget extends Error {}
 
 /** Each item in order, into a picture or a named failure. Never throws except for `signal`. */
 export async function drawPdfPictures(items: readonly PdfDrawItem[], options: DrawPdfPicturesOptions): Promise<PdfPicture[]> {
   const now = options.now ?? Date.now;
   const launch = options.launch ?? launchPdfBrowser;
+  const itemMs = options.itemMs ?? PDF_LIMITS.drawItemMs;
   const pictures: PdfPicture[] = [];
   let bytes = options.bytes;
   let pixels = PDF_LIMITS.drawnPixels;
   let browser: PdfBrowser | undefined;
+  let launching: Promise<void> | undefined;
   let tops = new Set<string>();
   let tool: Tab | undefined;
   let broken = false;
@@ -70,6 +73,8 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
   options.signal.addEventListener("abort", stop, { once: true });
   const failed = (item: PdfDrawItem, failure: PdfDrawFailure): void => { pictures.push({ key: item.key, kind: item.kind, failure }); };
   const close = async (): Promise<void> => {
+    // A start under way ends first: cancelled, it kills what it started and removes the profile.
+    await launching?.catch(() => undefined);
     const current = browser;
     browser = undefined; tool = undefined;
     await current?.dispose();
@@ -85,7 +90,9 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
       let source: Buffer | undefined;
       if (item.kind !== "diagram") {
         if (item.attachment.sizeBytes <= 0 || item.attachment.sizeBytes > PDF_LIMITS.imageBytes) { failed(item, "limit"); continue; }
-        try { source = await options.read(item.attachment, options.signal); } catch {
+        // An agent that stalls costs this item, not the export.
+        const reading = AbortSignal.any([options.signal, AbortSignal.timeout(Math.min(itemMs, left))]);
+        try { source = await options.read(item.attachment, reading); } catch {
           options.signal.throwIfAborted();
           failed(item, "unavailable"); continue;
         }
@@ -98,7 +105,7 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
       let cancel: (() => void) | undefined;
       // The item's share of time, or the export's cancellation, whichever comes first.
       const limit = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => { itemController.abort(new ItemTimeout()); reject(new ItemTimeout()); }, Math.min(options.itemMs ?? PDF_LIMITS.drawItemMs, left));
+        timer = setTimeout(() => { itemController.abort(new ItemTimeout()); reject(new ItemTimeout()); }, Math.max(0, Math.min(itemMs, options.deadline - now())));
         cancel = () => reject(options.signal.reason);
         options.signal.addEventListener("abort", cancel, { once: true });
       });
@@ -106,17 +113,18 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
         const work = (async () => {
           if (browser === undefined) {
             try {
-              browser = await launch(options.executable!, { signal, timeoutMs: PDF_LIMITS.drawLaunchMs });
+              launching = launch(options.executable!, { signal, timeoutMs: PDF_LIMITS.drawLaunchMs }).then((started) => { browser = started; });
+              await launching;
             } catch (error) {
               if (options.signal.aborted || error instanceof ItemTimeout || itemController.signal.aborted) throw error;
               broken = true;
               options.logger?.warn?.("PDF export could not start the browser.", { error: error instanceof Error ? error.message : String(error) });
               return undefined;
             }
-            if (options.signal.aborted) browser.kill();
-            tops = await serve(browser, site!, files);
+            if (signal.aborted) browser!.kill();
+            tops = await serve(browser!, site!, files);
           }
-          const active = browser;
+          const active = browser!;
           files.clear();
           if (item.kind === "page") {
             // A path of its own per item: no cache can hand one item's bytes to the next.
@@ -128,7 +136,14 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
               const cut = box.reported > PDF_LIMITS.pageHeight;
               let height = Math.max(1, Math.min(PDF_LIMITS.pageHeight, Math.round(box.height)));
               await tab.viewport(Math.ceil(box.y + height));
-              const { strips, quiet } = await captureStrips((clip) => tab.capture(clip), { ...box, height });
+              let taken = 0;
+              const { strips, quiet } = await captureStrips(async (clip) => {
+                const strip = await tab.capture(clip);
+                // Over the budget: stop here rather than keep and read the rest.
+                taken += strip.byteLength;
+                if (taken > bytes) throw new OverBudget();
+                return strip;
+              }, { ...box, height });
               const last = quiet.at(-1);
               // Past the limit, end on a quiet row rather than through a line.
               if (cut && last !== undefined && last[0] > height - 600) height = Math.min(height, last[0] + 1);
@@ -157,6 +172,7 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
         options.signal.throwIfAborted();
         // A page that never finishes takes its browser with it; the next item starts a fresh one.
         if (error instanceof ItemTimeout) { await close(); failed(item, "timeout"); continue; }
+        if (error instanceof OverBudget) { failed(item, "limit"); continue; }
         if (browser !== undefined && !await alive(browser)) await close();
         failed(item, "failed");
       } finally {

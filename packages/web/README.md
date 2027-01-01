@@ -3156,7 +3156,7 @@ choice, start and kill in `pdf-browser.test.ts`, drawing and tall pages in
 `pdf-visuals.test.ts`; Chat's unit and browser suites cover the menu, progress,
 errors and the iOS fresh-gesture fallback. One real export with the installed
 Chrome, Chromium or Edge drawing a page, a diagram, an SVG and a WebP runs with
-`VITE_DIAGRAM_SERVER=1 pnpm --dir webapp run test:browser src/PdfExportVisuals.browser.test.tsx`.
+`VITE_DIAGRAM_SERVER=1 pnpm --dir packages/web/webapp run test:browser src/PdfExportVisuals.browser.test.tsx`.
 Set `PDF_EXPORT_ARTIFACTS=<ignored absolute directory>` for the backend PDF tests
 and `VITE_PDF_EXPORT_SHOTS=<ignored absolute directory>` for Chat browser tests to
 save fictional PDFs/page renders and desktop/mobile feedback screenshots.

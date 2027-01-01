@@ -1,7 +1,7 @@
 import type { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { pdfConversation } from "../pdf-model.js";
-import { renderPdfWorker } from "../pdf-worker-client.js";
+import { planPdfWorker, renderPdfWorker } from "../pdf-worker-client.js";
 
 const workers = vi.hoisted(() => [] as Array<EventEmitter & { terminate: ReturnType<typeof vi.fn> }>);
 vi.mock("node:worker_threads", async () => {
@@ -15,6 +15,21 @@ vi.mock("node:worker_threads", async () => {
 beforeEach(() => { workers.length = 0; });
 const conversation = pdfConversation("Unlogged conversation title", "2025-04-12T10:00:00.000Z", []);
 const signal = (): AbortSignal => new AbortController().signal;
+
+describe("the drawing plan", () => {
+  const message = (text: string) => ({ ...conversation, messages: [{ role: "assistant" as const, text, attachments: [] }] });
+
+  it("is made in a worker that stops with the export", async () => {
+    const planned = planPdfWorker(message("```mermaid\npie\n```"), signal());
+    workers[0]!.emit("message", { plan: [] });
+    await expect(planned).resolves.toEqual([]);
+    const controller = new AbortController();
+    const planning = planPdfWorker(message("```mermaid\npie\n```"), controller.signal);
+    controller.abort(new Error("took too long"));
+    await expect(planning).rejects.toThrow("took too long");
+    expect(workers[1]!.terminate).toHaveBeenCalledOnce();
+  });
+});
 
 describe("PDF worker diagnostics", () => {
   it("logs only the failure message/code server-side and gives a neutral client error", async () => {

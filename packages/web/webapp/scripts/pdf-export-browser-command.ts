@@ -1,6 +1,7 @@
 /// <reference types="@vitest/browser/providers/playwright" />
 
 import { execFileSync } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -56,6 +57,10 @@ export const checkPdfExportVisuals: BrowserCommand<[webp: readonly number[]]> = 
   const canary = createServer((request, response) => { leaked.push(request.url ?? ""); response.end("no"); });
   await new Promise<void>((resolve) => canary.listen(0, "127.0.0.1", resolve));
   const canaryUrl = `http://127.0.0.1:${(canary.address() as { port: number }).port}`;
+  // WebRTC is not an ordinary request: no interception sees it, only the browser's own flags stop it.
+  const udp = createSocket("udp4");
+  udp.on("message", () => { if (!leaked.includes("webrtc")) leaked.push("webrtc"); });
+  await new Promise<void>((resolve) => udp.bind(0, "127.0.0.1", resolve));
   const left = async (): Promise<string[]> => [
     ...execFileSync("ps", ["-ax", "-o", "command="], { encoding: "utf8" }).split("\n").filter((line) => line.includes(PDF_BROWSER_PROFILE_PREFIX)),
     ...(await readdir(tmpdir())).filter((name) => name.startsWith(PDF_BROWSER_PROFILE_PREFIX) && !before.includes(name)),
@@ -89,6 +94,11 @@ context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(
 fetch("${canaryUrl}/fetch").catch(() => {});
 new Image().src = "${canaryUrl}/image";
 try { new WebSocket("${canaryUrl.replace("http", "ws")}/socket"); } catch {}
+try {
+  const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${udp.address().port}" }] });
+  peer.createDataChannel("canary");
+  peer.createOffer().then((offer) => peer.setLocalDescription(offer)).catch(() => {});
+} catch {}
 </script>`;
     const loop = "<p>A page that never finishes</p><script>for (;;) {}</script>";
     // A clock that never stops changing the page's height.
@@ -179,6 +189,7 @@ try { new WebSocket("${canaryUrl.replace("http", "ws")}/socket"); } catch {}
     } satisfies PdfExportVisualsCheck;
   } finally {
     await server?.stop();
+    udp.close();
     await new Promise<void>((resolve) => canary.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }

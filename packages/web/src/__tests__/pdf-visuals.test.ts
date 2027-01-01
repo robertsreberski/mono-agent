@@ -20,6 +20,11 @@ const page = (id: string): PdfDrawItem => ({ key: `message:reply:${id}`, kind: "
 const diagram = (ordinal: number): PdfDrawItem => ({ key: `0:diagram:${ordinal}`, kind: "diagram", code: "flowchart LR\n  A --> B" });
 
 describe("what the export draws", () => {
+  it("refuses text nested deeper than the renderer takes", () => {
+    const model = pdfConversation("Deep", at, [message([{ type: "text", text: `${">".repeat(PDF_LIMITS.depth + 2)} mermaid` }])]);
+    expect(() => pdfDrawPlan(model)).toThrow(expect.objectContaining({ code: "pdf_too_large" }));
+  });
+
   it("plans diagrams and placed files in document order, then gathered images; gathered pages stay names", () => {
     const text = "Intro ![Chart](reply-part:chart)\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n> ![Logo](reply-part:logo)\n\n```js\nnot a diagram\n```\n\n```mermaid\npie\n  \"A\": 1\n```";
     const model = pdfConversation("Plan", at, [message([{ type: "text", text }, file("chart", "chart.html", "text/html"),
@@ -229,6 +234,36 @@ describe("drawing with a browser", () => {
     expect(tight).toEqual([{ key: "message:reply:a", kind: "page", failure: "limit" }]);
     const late = await drawPdfPictures([page("a")], options({ launch, deadline: Date.now() - 1 }));
     expect(late).toEqual([{ key: "message:reply:a", kind: "page", failure: "timeout" }]);
+  });
+
+  it("gives a file that never arrives its share of time, not the export's", async () => {
+    const launch = vi.fn(async () => new FakeBrowser(async () => box));
+    const read = (a: PdfAttachment, signal: AbortSignal): Promise<Buffer> => a.id === "stalled"
+      ? new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+      : Promise.resolve(Buffer.from("<p>A fictional page</p>"));
+    const pictures = await drawPdfPictures([page("stalled"), page("fine")], options({ launch, read, itemMs: 200 }));
+    expect(pictures.map((p) => "failure" in p ? p.failure : "drawn")).toEqual(["unavailable", "drawn"]);
+  });
+
+  it("stops capturing a tall page once it is over the byte budget", async () => {
+    let browser: FakeBrowser | undefined;
+    const launch = vi.fn(async () => browser = new FakeBrowser(async () => ({ ...box, height: 16_000, reported: 16_000 })));
+    const pictures = await drawPdfPictures([page("heavy")], options({ launch, bytes: 10 }));
+    expect(pictures).toEqual([{ key: "message:reply:heavy", kind: "page", failure: "limit" }]);
+    expect(browser!.calls.filter((call) => call === "Page.captureScreenshot")).toHaveLength(1);
+  });
+
+  it("does not return from a cancellation before a browser still starting is cleaned up", async () => {
+    const controller = new AbortController();
+    let cleaned = false;
+    const launch = vi.fn((_path: string, { signal }: { signal: AbortSignal }) => new Promise<PdfBrowser>((_resolve, reject) => {
+      signal.addEventListener("abort", () => setTimeout(() => { cleaned = true; reject(signal.reason as Error); }, 100), { once: true });
+    }));
+    const drawing = drawPdfPictures([page("a")], options({ launch, signal: controller.signal }));
+    await vi.waitFor(() => expect(launch).toHaveBeenCalled());
+    controller.abort(new Error("service stopping"));
+    await expect(drawing).rejects.toThrow("service stopping");
+    expect(cleaned).toBe(true);
   });
 
   it("without a built console, names what it cannot draw", async () => {

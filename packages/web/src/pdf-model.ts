@@ -22,7 +22,7 @@ export const PDF_LIMITS = Object.freeze({ rows: 2_000, sourceBytes: 32 * 1024 * 
   // tallest page the PDF takes in full (paper is not a live frame, so well
   // past the console's 4,000 px guard), the strip a page is captured in, the
   // console's tallest diagram, and the box an image is fitted into.
-  drawWidth: 640, pageHeight: 16_000, stripHeight: 3_000, diagramHeight: 560, imageHeight: 1_500 });
+  drawWidth: 640, pageHeight: 16_000, stripHeight: 3_000 });
 
 export function pdfTooLarge(): WebConsoleError {
   return new WebConsoleError("pdf_too_large", "This conversation exceeds the PDF export limits. Export a shorter conversation.", 413);
@@ -128,26 +128,33 @@ export function pdfOwnedAttachment(message: PdfMessage, url: string | undefined)
   });
 }
 
+/** Whether a message can hold anything to draw, without parsing it. */
+export const pdfMayDraw = (message: PdfMessage): boolean =>
+  message.attachments.some((a) => pdfDrawKind(a.mediaType) !== undefined) || message.text.includes("mermaid");
+
 /**
  * What the export asks a browser to draw, in document order: every Mermaid
  * block, every HTML page, SVG, WebP or GIF the text places, then the SVG, WebP
  * and GIF images gathered below a message. An HTML file gathered below stays a
  * named file, as the console shows it. The renderer reads the same tree the
- * same way, so keys match.
+ * same way, so keys match. Parsing is unbounded in time: the server asks the
+ * PDF worker for this (`planPdfWorker`).
  */
 export function pdfDrawPlan(conversation: PdfConversation): PdfDrawItem[] {
   const items: PdfDrawItem[] = [];
   const seen = new Set<string>();
   conversation.messages.forEach((message, index) => {
     const drawable = message.attachments.filter((a) => pdfDrawKind(a.mediaType) !== undefined);
-    if (drawable.length > 0 || /mermaid/u.test(message.text)) {
+    if (pdfMayDraw(message)) {
       const tree = parsePdfMarkdown(message.text);
       const definitions = new Map<string, string>();
-      const define = (node: MdNode): void => {
+      const define = (node: MdNode, depth: number): void => {
+        // The renderer refuses deeper text; so does every walk before it.
+        if (depth > PDF_LIMITS.depth) throw pdfTooLarge();
         if (node.type === "definition" && node.identifier && node.url) definitions.set(node.identifier.toLowerCase(), node.url);
-        node.children?.forEach(define);
+        node.children?.forEach((child) => define(child, depth + 1));
       };
-      define(tree);
+      define(tree, 0);
       let ordinal = 0;
       const visit = (node: MdNode): void => {
         if (isMermaid(node)) {

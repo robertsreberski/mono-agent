@@ -1,13 +1,18 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { renderPdf } from "./pdf-renderer.js";
-import type { PdfConversation, PdfImage, PdfPicture } from "./pdf-model.js";
+import { pdfDrawPlan, type PdfConversation, type PdfImage, type PdfPicture } from "./pdf-model.js";
 import { WebConsoleError } from "./errors.js";
 
-const input = workerData as { conversation: PdfConversation; images: PdfImage[]; pictures?: PdfPicture[] };
+/** Lists what a browser must draw, or renders the document: both read the whole Markdown, so neither runs on the server's thread. */
+const input = workerData as { plan: true; conversation: PdfConversation }
+  | { plan?: undefined; conversation: PdfConversation; images: PdfImage[]; pictures?: PdfPicture[] };
 try {
-  const bytes = await renderPdf(input.conversation, input.images, input.pictures ?? []);
-  const data = Uint8Array.from(bytes);
-  parentPort!.postMessage({ bytes: data }, [data.buffer]);
+  if (input.plan) parentPort!.postMessage({ plan: pdfDrawPlan(input.conversation) });
+  else {
+    const { renderPdf } = await import("./pdf-renderer.js");
+    const bytes = await renderPdf(input.conversation, input.images, input.pictures ?? []);
+    const data = Uint8Array.from(bytes);
+    parentPort!.postMessage({ bytes: data }, [data.buffer]);
+  }
 } catch (error) {
   parentPort!.postMessage({ error: error instanceof WebConsoleError ? error.code : "pdf_render_failed" });
 }

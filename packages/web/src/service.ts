@@ -13,8 +13,8 @@ import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type Capabi
 import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
 import { constants as fsConstants } from "node:fs";
 import { open as openAttachment } from "node:fs/promises";
-import { PDF_LIMITS, pdfConversation, pdfDrawPlan, pdfFilename, pdfImagePixels, type PdfImage, type PdfAttachment, type PdfPicture } from "./pdf-model.js";
-import { renderPdfWorker } from "./pdf-worker-client.js";
+import { PDF_LIMITS, pdfConversation, pdfFilename, pdfImagePixels, pdfMayDraw, type PdfImage, type PdfAttachment, type PdfPicture } from "./pdf-model.js";
+import { planPdfWorker, renderPdfWorker } from "./pdf-worker-client.js";
 import { findPdfBrowser } from "./pdf-browser.js";
 import { drawPdfPictures } from "./pdf-visuals.js";
 import { DEFAULT_WEB_THEME, type WebTheme } from "./appearance-contract.js";
@@ -1684,7 +1684,7 @@ export class WebService {
         } catch { abort.throwIfAborted(); /* Named placeholder; do not expose internal diagnostics. */ }
       }
       let pictures: PdfPicture[] = [];
-      const plan = pdfDrawPlan(conversation);
+      const plan = conversation.messages.some(pdfMayDraw) ? await planPdfWorker(conversation, abort, this.options.logger) : [];
       if (plan.length > 0) {
         // Drawing gets its own share of time on top of the export's.
         clearTimeout(timeout);

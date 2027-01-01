@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { findPdfBrowser, launchPdfBrowser, pdfBrowserArguments, pdfBrowserCandidates, pdfBrowserEnvironment, PDF_BROWSER_PROFILE_PREFIX, usablePdfBrowser } from "../pdf-browser.js";
 
 const folders: string[] = [];
@@ -87,6 +87,35 @@ describe("the PDF export's browser", () => {
     await expect(launching).rejects.toThrow("export cancelled");
     expect([...running(`sleep ${seconds}`), ...running(`sleep ${seconds + 1}`), ...running(dir)]).toEqual([]);
     expect((await profiles()).filter((name) => !before.includes(name))).toEqual([]);
+  });
+
+  it("starts nothing when cancelled while its profile is being made", async () => {
+    const dir = await folder();
+    const ran = join(dir, "ran");
+    const fake = join(dir, "browser.sh");
+    await writeFile(fake, `#!/bin/sh\ntouch "${ran}"\nsleep 30\n`);
+    await chmod(fake, 0o755);
+    const before = await profiles();
+    const controller = new AbortController();
+    const launching = launchPdfBrowser(fake, { signal: controller.signal, timeoutMs: 1_000 });
+    controller.abort(new Error("export cancelled"));
+    await expect(launching).rejects.toThrow("export cancelled");
+    expect(await readdir(dir)).toEqual(["browser.sh"]);
+    expect((await profiles()).filter((name) => !before.includes(name))).toEqual([]);
+  });
+
+  it("kills the helpers of a launcher that exits without answering", async () => {
+    const dir = await folder();
+    const seconds = 4000 + Math.floor(Math.random() * 50_000);
+    const fake = join(dir, "browser.sh");
+    await writeFile(fake, `#!/bin/sh\nsleep ${seconds} &\nsleep 0.4\n`);
+    await chmod(fake, 0o755);
+    const launching = launchPdfBrowser(fake, { signal: new AbortController().signal, timeoutMs: 5_000 });
+    launching.catch(() => undefined);
+    // Positive control: the helper ran.
+    await vi.waitFor(() => expect(running(`sleep ${seconds}`)).toHaveLength(1), { timeout: 350, interval: 20 });
+    await expect(launching).rejects.toThrow();
+    await vi.waitFor(() => expect(running(`sleep ${seconds}`)).toEqual([]));
   });
 
   it("rejects, without leaving a profile, when the program cannot start", async () => {

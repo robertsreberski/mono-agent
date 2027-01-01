@@ -133,6 +133,8 @@ function watchExit(): void {
 }
 
 function killGroup(child: ChildProcess): void {
+  // Once it has exited its helpers are gone too (see the exit handler), and
+  // its number may belong to something else.
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   // The browser leads its own process group: renderers, GPU and utility
   // helpers go with it.
@@ -166,6 +168,8 @@ export async function launchPdfBrowser(executable: string, options: {
   const profile = await mkdtemp(join(tmpdir(), PDF_BROWSER_PROFILE_PREFIX));
   let child: ChildProcess;
   try {
+    // Cancelled while the folder was made: start nothing.
+    options.signal.throwIfAborted();
     child = spawn(executable, pdfBrowserArguments(profile), {
       stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
       // Its own process group, so one signal reaches every helper.
@@ -193,7 +197,11 @@ export async function launchPdfBrowser(executable: string, options: {
     pending.clear();
   };
   child.once("error", (error) => fail(error));
-  child.once("exit", () => { live.delete(child); fail(new Error("The browser exited.")); });
+  child.once("exit", () => {
+    // A launcher, or a crashed browser, can leave helpers behind in its group.
+    try { if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL"); } catch { /* none left */ }
+    live.delete(child); fail(new Error("The browser exited."));
+  });
   writer?.on("error", () => fail(new Error("The browser's pipe closed.")));
   let buffered: Buffer[] = [];
   reader?.on("data", (chunk: Buffer) => {

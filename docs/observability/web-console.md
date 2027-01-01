@@ -235,7 +235,8 @@ HTML pages, Mermaid diagrams, SVG, WebP and GIF are drawn where the answer place
 them, as the console first shows them in its light scheme and its theme, on
 white paper: a page 640 CSS px wide and as tall as it reports, up to 16,000 px
 (paper does not scroll, so past the console's 4,000 px frame); a diagram in the
-console's renderer and colours, up to 560 px tall; an image at its own size. A
+console's renderer and colours, up to 560 px tall; an
+image at its own size, shrunk to fit 640 by 1,500 px and the PDF column. A
 page's own fills and cards stay. Each picture has a small muted caption: the reference's
 label, or the file name when there is none (a diagram's own title). SVG, WebP and
 GIF gathered below an answer follow its text as pictures; an HTML page gathered
@@ -258,7 +259,8 @@ and its profile removed when the drawing ends, fails, times out, the download is
 cancelled or the service stops. Every request it makes is answered by the
 console itself: the page with the `/visual` route's exact document and headers,
 and the console's own built assets; DNS, proxied connections and WebRTC are
-refused. Each item has 10 seconds; a page that does not finish in time, or one
+refused. Each item has 10 seconds to draw, and its file 10 seconds to arrive when
+the console has no copy; a page that does not finish in time, or one
 that cannot be drawn, is a named line (for example `[Page not drawn: Weekly
 visitors — it took too long to draw]`) and the export still succeeds. Without a
 browser the reason is said once, under the export date, each page or image is a

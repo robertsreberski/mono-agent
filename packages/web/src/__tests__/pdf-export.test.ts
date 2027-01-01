@@ -397,7 +397,13 @@ describe("drawn pages, diagrams and images", () => {
         limit: "[Page not drawn: Weekly visitors — the export's limit for drawn pictures was reached]",
         unavailable: "[Page unavailable: Weekly visitors]",
       }[failure]);
-      expect(extracted).toContain(failure === "unavailable" ? "[Image unavailable: Garden logo]" : "[Image not drawn: Garden logo");
+      expect(extracted).toContain({
+        "no-browser": "[Image not drawn: Garden logo]",
+        timeout: "[Image not drawn: Garden logo — it took too long to draw]",
+        failed: "[Image not drawn: Garden logo — it could not be drawn]",
+        limit: "[Image not drawn: Garden logo — the export's limit for drawn pictures was reached]",
+        unavailable: "[Image unavailable: Garden logo]",
+      }[failure]);
       // Without a browser the reason is said once, under the export date, and only then.
       const reason = "Pages, diagrams and images are not drawn: that needs Chrome, Chromium or Edge on the console's computer.";
       expect(extracted.split(reason)).toHaveLength(failure === "no-browser" ? 2 : 1);

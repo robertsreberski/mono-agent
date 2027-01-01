@@ -9,7 +9,7 @@ import { startWebServer, type WebServerHandle } from "../server.js";
 import { WebService } from "../service.js";
 import * as worker from "../pdf-worker-client.js";
 import * as visuals from "../pdf-visuals.js";
-import { PDF_LIMITS } from "../pdf-model.js";
+import { PDF_LIMITS, pdfDrawPlan } from "../pdf-model.js";
 import { fakeDiscoveredAgent, operatorFetch } from "./helpers.js";
 import { isPdfImageOperator } from "./pdf-test-helpers.js";
 
@@ -179,6 +179,8 @@ describe("PDF HTTP public boundary", () => {
         .run(thread.id, JSON.stringify([{ type: "text", text: "```mermaid\nflowchart LR\n  A --> B\n```" }]));
       database.close();
       let drawingSignal: AbortSignal | undefined;
+      // Fake timers below: a real worker would answer in real time.
+      vi.spyOn(worker, "planPdfWorker").mockImplementation(async (conversation) => pdfDrawPlan(conversation));
       vi.spyOn(visuals, "drawPdfPictures").mockImplementation(async (_items, options) => new Promise((_resolve, reject) => {
         drawingSignal = options.signal;
         options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
