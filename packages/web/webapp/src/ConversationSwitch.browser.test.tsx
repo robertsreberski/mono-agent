@@ -1,9 +1,10 @@
 import { resetComposerDraft } from "./composer-draft";
 import { composerEditor, composerValue } from "./test/composer-input";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
-import { StrictMode, useLayoutEffect, type ComponentProps } from "react";
+import { flushSync } from "react-dom";
+import { StrictMode, useEffect, useLayoutEffect, useRef, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cronChannelPath,
@@ -1574,5 +1575,132 @@ describe("changing cached transcript shapes", () => {
     const settled = commits.find((commit) => commit.runtime === other.id);
     expect(settled?.count).toBe(0);
     expect(settled?.viewport).not.toBe(lagging?.viewport);
+  });
+});
+
+describe("store updates while the runtime replaces a transcript", () => {
+  const filled = (summary: ThreadSummary, count: number): ThreadDetail => ({
+    thread: { ...summary, messageCount: count },
+    messages: Array.from({ length: count }, (_, index) => ({
+      ...detail(summary, `${summary.id} body ${index}`).messages[0]!, id: `${summary.id}-${index}`,
+    })),
+  });
+  const rows = () => document.querySelectorAll(".message-assistant").length;
+
+  /**
+   * assistant-ui replaces its message list before it notifies the rows. Commit
+   * store updates synchronously through that gap, as a tap or a stream event
+   * can, whenever the store selects or publishes another transcript.
+   */
+  let armed = false;
+  /** Store updates started while the runtime had changed and the rows had not been told. */
+  let gaps = 0;
+  let misplaced: string[] = [];
+  function UpdateThroughGap() {
+    const store = useConsoleStore();
+    const aui = useAui();
+    const messages = store.detail?.messages;
+    const { selectedThreadId } = store;
+    const held = useRef({ messages, selectedThreadId });
+    useEffect(() => {
+      const replaced = held.current.messages !== messages || held.current.selectedThreadId !== selectedThreadId;
+      held.current = { messages, selectedThreadId };
+      if (!armed || !replaced) return;
+      let told = aui.thread().getState().messages;
+      const stop = aui.subscribe(() => { told = aui.thread().getState().messages; });
+      queueMicrotask(() => {
+        for (const destination of ["automations", "chats", "automations", "chats"] as const) {
+          const { extras, messages: live } = aui.thread().getState();
+          const owner = (extras as { selectedThreadId: string }).selectedThreadId;
+          if (live[0] && !live[0].id.startsWith(owner)) misplaced.push(`${owner} holds ${live[0].id}`);
+          if (live !== told) gaps += 1;
+          flushSync(() => store.setNavigationDestination(destination));
+        }
+        stop();
+      });
+    }, [aui, messages, selectedThreadId, store]);
+    return null;
+  }
+  const open = () => render(
+    <ConsoleStoreProvider><WebRuntimeProvider><App /><UpdateThroughGap /></WebRuntimeProvider></ConsoleStoreProvider>,
+  );
+
+  beforeEach(async () => {
+    gaps = 0;
+    armed = false;
+    misplaced = [];
+    await page.viewport(1280, 800);
+    vi.mocked(api.cronOverview).mockResolvedValue({ generatedAt: "2026-09-08T08:00:00.000Z", actionsEnabled: false, jobs: [] });
+  });
+
+  it("keeps the previous transcript out of a conversation a bootstrap selects", async () => {
+    const cached = filled(alphaThread, 4);
+    await saveHydratedShell([cached.thread]);
+    await persistence.save({ entries: [{
+      ...cached, stale: true, syncedAt: Date.now(),
+      repairedToolCallIds: new Set<string>(), pagedInIds: new Set<string>(),
+    }] });
+    let answer!: () => void;
+    vi.mocked(api.bootstrap).mockImplementation(() => new Promise((resolve) => {
+      answer = () => resolve(bootstrap([agent("beta", { label: "Beta" })], [betaThread], betaThread.id, { threadsSourceId: "beta" }));
+    }));
+    let load!: () => void;
+    vi.mocked(api.thread).mockImplementation((id) => new Promise((resolve) => {
+      if (id === betaThread.id) load = () => resolve(filled(betaThread, 2));
+    }));
+    open();
+    await screen.findByText("alpha-thread body 3");
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    armed = true;
+    answer();
+    await waitFor(() => expect(load).toBeTypeOf("function"));
+    await waitFor(() => expect(gaps).toBeGreaterThan(0));
+    await waitFor(() => expect(rows()).toBe(0));
+    expect(renderReports).not.toHaveBeenCalled();
+    load();
+    await screen.findByText("beta-thread body 1");
+    expect(misplaced).toEqual([]);
+  });
+
+  it("drops the rows of a selected cron transcript before they read it", async () => {
+    const cron = { ...cronThread, revision: 1 };
+    localStorage.setItem(SELECTED_THREADS_STORAGE_KEY, JSON.stringify({ alpha: cron.id }));
+    vi.mocked(api.bootstrap).mockResolvedValue(bootstrap(
+      [agent("alpha", { label: "Alpha" })], [cron], cron.id, { threadsSourceId: "alpha" },
+    ));
+    vi.mocked(api.thread).mockResolvedValue(filled(cron, 4));
+    open();
+    await screen.findByText("cron-thread body 3");
+    await waitForLiveConsole();
+    const revised = { ...cron, revision: 2 };
+    vi.mocked(api.thread).mockResolvedValue(filled(revised, 1));
+    armed = true;
+    act(() => SyntheticEventSource.latest!.onmessage!(new MessageEvent("message", { data: JSON.stringify({
+      id: "cron-revised", version: 1, type: "thread.changed", at: "2026-09-08T08:01:00.000Z", threadId: cron.id, payload: { thread: revised },
+    }) })));
+    await waitFor(() => expect(gaps).toBeGreaterThan(0));
+    expect(renderReports).not.toHaveBeenCalled();
+    await waitFor(() => expect(rows()).toBe(1));
+  });
+
+  it("loads earlier messages above one with an attachment", async () => {
+    const page1 = filled(alphaThread, 2);
+    const attached: WebMessage = { ...page1.messages[0]!, role: "user", attachments: [{
+      id: "garden-notes", name: "garden-notes.txt", contentType: "text/plain", sizeBytes: 12,
+    }] as unknown as WebMessage["attachments"] };
+    vi.mocked(api.thread).mockResolvedValue({ ...page1, messages: [attached, page1.messages[1]!], messagesNextCursor: "earlier" });
+    vi.mocked(api.messages).mockResolvedValue({ messages: [{
+      ...attached, id: "alpha-thread-earlier", attachments: [], parts: [{ type: "text", text: "alpha-thread earlier" }],
+      createdAt: "2026-09-08T07:00:00.000Z", updatedAt: "2026-09-08T07:00:00.000Z",
+    }] });
+    open();
+    await screen.findAllByText("garden-notes.txt");
+    await waitForLiveConsole();
+    armed = true;
+    await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByText("alpha-thread earlier");
+    expect(gaps).toBeGreaterThan(0);
+    expect(renderReports).not.toHaveBeenCalled();
+    expect(screen.getAllByText("garden-notes.txt").length).toBeGreaterThan(0);
   });
 });

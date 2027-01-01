@@ -1895,7 +1895,8 @@ function moved(threadId: string) {
 async function open(id: string, text: string | RegExp = "Try again?") {
   act(() => store.selectThread(id));
   await waitFor(() => expect(store.detail?.thread.id).toBe(id));
-  await screen.findByText(text);
+  // A newer failed turn repeats the question, as soon as its page is shown.
+  await screen.findAllByText(text);
 }
 // A reopened conversation may still remount its composer, which restores the
 // draft inert; type the command again until the settled composer shows it.

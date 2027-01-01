@@ -29,6 +29,7 @@ import { ProcessJobStack } from "./ProcessJobStack";
 import { WakeScheduleEditor } from "./WakeScheduleEditor";
 import { WakeScheduleStatus } from "./WakeScheduleStatus";
 import { ConversationErrorFallback, RenderErrorBoundary } from "./RenderErrorBoundary";
+import { useRecordedAudio } from "../recorded-audio-context";
 import { conversationRenderContext } from "./render-error-diagnostics";
 import { useRunControls } from "./run-controls";
 
@@ -671,6 +672,27 @@ function EmptyConversation() {
   );
 }
 
+const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage, SystemMessage };
+
+/**
+ * The rows, listed again on every Chat render. `ThreadPrimitive.Messages` is
+ * memoized and waits for the runtime's notification, which can arrive a task
+ * after its message list already changed. A store, branch or recording update
+ * in between re-renders rows that read a context, and one whose message or
+ * attachment is gone throws `useClientLookup: Index … out of bounds`. Listing
+ * here, above the rows and in the same render, unmounts removed rows first,
+ * and keying by message keeps a row's contents with its message when earlier
+ * ones load. Do not memoize this component.
+ */
+function Transcript() {
+  // The contexts rows read that can change without rendering Chat.
+  useBranches();
+  useRecordedAudio();
+  const messages = useAuiState((state) => state.thread.messages);
+  return <>{messages.map(({ id }) =>
+    <ThreadPrimitive.Unstable_MessageById key={id} messageId={id} components={MESSAGE_COMPONENTS} />)}</>;
+}
+
 export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => void; readonly openChromeSettings?: () => void }) {
   const aui = useAui();
   const {
@@ -808,13 +830,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                     Load earlier messages
                   </button>
                 )}
-                <ThreadPrimitive.Messages
-                  components={{
-                    UserMessage,
-                    AssistantMessage,
-                    SystemMessage,
-                  }}
-                />
+                <Transcript />
                 <ManualCompactionMarker thread={selectedThread} detail={detail} />
               </div>
               {/* The dock: what the operator acts on lives with the input, not
