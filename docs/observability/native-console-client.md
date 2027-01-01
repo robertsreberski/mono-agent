@@ -311,8 +311,10 @@ POST to that part's manifest-listed `access` route with exact origin and use the
 refreshed part. URLs are message/part-bound, HMAC capability URLs containing
 `expires` and `token`; they are typically valid for five to ten minutes and
 never beyond artifact retention. Do not persist/log/share these tokens. A
-`storedUrl` for a console-owned durable image copy is different: it is stable
-and does not require a capability refresh. Respect failures such as expired,
+`storedUrl` for a console-owned durable copy (an image, a PDF, an HTML visual
+or audio) is different: it is stable and does not require a capability
+refresh. It answers single `Range` requests, and serves audio with its own
+media type. Respect failures such as expired,
 missing or integrity-failed artifacts instead of retrying stale URLs forever.
 
 ## Maintaining the contract

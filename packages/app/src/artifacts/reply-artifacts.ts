@@ -859,6 +859,15 @@ function normalizeMediaType(input: string | undefined, path: string): string {
     ".jpeg": "image/jpeg",
     ".txt": "text/plain",
     ".zip": "application/zip",
+    // Audio says what it is, so a console can play it where it stands.
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
   } as Record<string, string>)[extname(path).toLowerCase()] ?? "application/octet-stream";
 }
 

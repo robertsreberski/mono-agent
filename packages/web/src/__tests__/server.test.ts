@@ -2122,6 +2122,135 @@ describe("web HTTP server", () => {
     await expect(refused.json()).resolves.toMatchObject({ error: { code: "reply_visual_unsupported" } });
   });
 
+  it("keeps a reply's audio and serves it as audio, in ranges, never as a page", async () => {
+    // A tone header and a counted body, so every range can be told from every other.
+    const talk = Buffer.concat([Buffer.from("RIFF"), Buffer.from(Array.from({ length: 252 }, (_, index) => index))]);
+    // The largest file the host accepts.
+    const long = Buffer.alloc(20 * 1024 * 1024, 3);
+    long.write("the end.", long.byteLength - 8);
+    const digest = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const part = (id: string, name: string, mediaType: string, bytes: Buffer) => ({
+      type: "attachment",
+      id,
+      reference: { scheme: "mono-agent-artifact", id: `artifact-${id}` },
+      name,
+      mediaType,
+      sizeBytes: bytes.byteLength,
+      integrityId: digest(bytes),
+      expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+    const { baseUrl } = await start({
+      fetchImpl: operatorFetch({
+        supportsReplyAttachments: true,
+        turns: () => `${JSON.stringify({
+          kind: "finish",
+          finalText: "Here it is",
+          parts: [
+            part("talk-part", "talk.wav", "audio/wav", talk),
+            part("long-part", "hour.mp3", "audio/mpeg", long),
+            part("odd-part", "memo.amr", "audio/amr", talk),
+          ],
+        })}\n`,
+        onReplyArtifact(url) {
+          const bytes = url.includes("artifact-long-part") ? long : talk;
+          return new Response(new Uint8Array(bytes), {
+            headers: { "content-length": String(bytes.byteLength), "x-mono-agent-integrity-id": digest(bytes) },
+          });
+        },
+      }),
+    });
+    const threadId = await createThread(baseUrl, "agent-one");
+    await fetch(`${baseUrl}/api/v1/threads/${threadId}/turns`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "read it to me" }),
+    });
+    type Part = { id: string; contentUrl?: string; storedUrl?: string };
+    let parts: Part[] = [];
+    await waitFor(async () => {
+      const detail = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}`)) as { messages: Array<{ parts: Array<Part & { type: string }> }> };
+      parts = detail.messages.at(-1)?.parts.filter((candidate) => candidate.type === "attachment") ?? [];
+      return parts.filter((candidate) => candidate.storedUrl !== undefined).length === 2;
+    }, 10_000);
+    const stored = (id: string) => String(parts.find((candidate) => candidate.id === id)!.storedUrl);
+    // Audio the console does not serve as audio is not kept: it stays a download through the agent.
+    expect(parts.find((candidate) => candidate.id === "odd-part")).toMatchObject({ contentUrl: expect.any(String) });
+    expect(parts.find((candidate) => candidate.id === "odd-part")?.storedUrl).toBeUndefined();
+
+    const whole = await rawGet(baseUrl, stored("talk-part"));
+    expect(whole.status).toBe(200);
+    expect(whole.headers["content-type"]).toBe("audio/wav");
+    expect(whole.headers["accept-ranges"]).toBe("bytes");
+    expect(whole.headers["content-length"]).toBe("256");
+    expect(whole.headers["content-range"]).toBeUndefined();
+    expect(whole.headers["cache-control"]).toBe("private, max-age=31536000, immutable, no-transform");
+    // Its own type, and still nothing a browser would open as a page.
+    expect(whole.headers["x-content-type-options"]).toBe("nosniff");
+    expect(whole.headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
+    expect(whole.headers["content-disposition"]).toMatch(/^attachment;/u);
+    expect(whole.body).toEqual(talk);
+
+    // What a media element asks for: the first two bytes, from a place to the end, the last few.
+    for (const [asked, first, last] of [["bytes=0-1", 0, 1], ["bytes=100-", 100, 255], ["bytes=-6", 250, 255], ["bytes=250-999", 250, 255]] as const) {
+      const ranged = await rawGet(baseUrl, stored("talk-part"), { range: asked, "accept-encoding": "br, gzip" });
+      expect(ranged.status).toBe(206);
+      expect(ranged.headers["content-type"]).toBe("audio/wav");
+      expect(ranged.headers["content-range"]).toBe(`bytes ${first}-${last}/256`);
+      expect(ranged.headers["content-length"]).toBe(String(last - first + 1));
+      expect(ranged.headers["content-encoding"]).toBeUndefined();
+      expect(ranged.headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
+      expect(ranged.body).toEqual(talk.subarray(first, last + 1));
+    }
+    // A range past the end, backwards or not in numbers is refused, and says how long the file is.
+    for (const asked of ["bytes=256-", "bytes=999-1000", "bytes=9-3", "bytes=a-b"]) {
+      const refused = await rawGet(baseUrl, stored("talk-part"), { range: asked });
+      expect(refused.status).toBe(416);
+      expect(refused.headers["content-range"]).toBe("bytes */256");
+      expect(refused.headers["cache-control"]).not.toContain("immutable");
+      expect(refused.body.byteLength).toBe(0);
+    }
+    // Several ranges, another unit or a header that is not one: the whole file, as without it.
+    for (const asked of ["bytes=0-1,4-5", "seconds=0-1", "bytes"]) {
+      const ignored = await rawGet(baseUrl, stored("talk-part"), { range: asked });
+      expect(ignored.status).toBe(200);
+      expect(ignored.headers["content-range"]).toBeUndefined();
+      expect(ignored.body).toEqual(talk);
+    }
+    const head = await fetch(`${baseUrl}${stored("talk-part")}`, { method: "HEAD", headers: { range: "bytes=0-1" } });
+    expect(head.status).toBe(206);
+    expect(head.headers.get("content-range")).toBe("bytes 0-1/256");
+    expect(await head.text()).toBe("");
+
+    // The end of the largest file, without the twenty megabytes before it.
+    const tail = await rawGet(baseUrl, stored("long-part"), { range: "bytes=-8" });
+    expect(tail.status).toBe(206);
+    expect(tail.headers["content-type"]).toBe("audio/mpeg");
+    expect(tail.headers["content-range"]).toBe(`bytes ${long.byteLength - 8}-${long.byteLength - 1}/${long.byteLength}`);
+    expect(tail.body.toString()).toBe("the end.");
+
+    // A range opens nothing that was closed: an unknown id and an unfinished upload answer as before.
+    const unknown = await rawGet(baseUrl, "/api/v1/uploads/reply%3Anobody%3Anothing/content", { range: "bytes=0-1" });
+    expect(unknown.status).toBe(404);
+    expect(JSON.parse(unknown.body.toString())).toMatchObject({ error: { code: "attachment_not_found" } });
+    const created = await fetch(`${baseUrl}/api/v1/uploads`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "notes.txt", contentType: "text/plain", sizeBytes: 5 }),
+    });
+    const upload = (await json(created)).attachment as { id: string };
+    const unfinished = await rawGet(baseUrl, `/api/v1/uploads/${upload.id}/content`, { range: "bytes=0-1" });
+    expect(unfinished.status).toBe(409);
+    expect(JSON.parse(unfinished.body.toString())).toMatchObject({ error: { code: "attachment_not_ready" } });
+    // Anything that is not audio or a picture is still an untyped download, whole or in part.
+    await fetch(`${baseUrl}/api/v1/uploads/${upload.id}/content`, {
+      method: "PUT", headers: { "content-type": "application/octet-stream" }, body: "hello",
+    });
+    const text = await rawGet(baseUrl, `/api/v1/uploads/${upload.id}/content`, { range: "bytes=1-3" });
+    expect(text.status).toBe(206);
+    expect(text.headers["content-type"]).toBe("application/octet-stream");
+    expect(text.headers["content-disposition"]).toMatch(/^attachment;/u);
+    expect(text.body.toString()).toBe("ell");
+  });
+
   it("cleans a disconnected PUT and allows an exact retry", async () => {
     const { baseUrl, handle } = await start({ host: "127.0.0.1" });
     const created = await fetch(`${baseUrl}/api/v1/uploads`, { method: "POST", headers: { "content-type": "application/json" },

@@ -2220,6 +2220,14 @@ answer or uploaded, is drawn by pdf.js in the console from bytes it fetches
 (the service keeps a durable copy of an agent's PDF); pdf.js and its data are
 served from `/assets/pdf/`, outside the precache
 ([`webapp/src/pdf-reader.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/pdf-reader.ts)).
+An audio file, placed or gathered below the answer, is a file row that plays
+([`webapp/src/components/ReplyAudio.tsx`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/components/ReplyAudio.tsx)).
+The service keeps a durable copy of an agent's MP3, M4A, AAC, WAV, Ogg, WebM
+and FLAC files, and `GET /uploads/:id/content` serves it with its own type and
+answers single `Range` requests (`206`, or `416` past the end) for every
+stored file, so the player is pointed at it and starts on the press. The
+response is still an attachment with `nosniff` and a sandbox policy. Without a
+copy the player reads the bytes through the agent first.
 
 SQLite stores only inert artifact/app identity and retention metadata. The
 store independently caps rich reply outcomes at `MAX_AGENT_REPLY_PARTS`; an

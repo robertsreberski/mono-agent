@@ -2429,7 +2429,8 @@ attachment, or is named in the PDF.
 
 A file that is not shown as a picture or a live page is one row when it stands
 on its own line in an answer, below it, or in a message you sent: a small sheet
-of paper, the title over `Kind · size`, and a Download mark at the end. Rows
+of paper (Play for [audio](#audio)), the title over `Kind · size`, and a
+Download mark at the end. Rows
 one after another share a rule and read as one list. Inside a sentence or a
 table a file is its underlined title, and files waiting in the composer keep
 their chips.
@@ -2446,6 +2447,43 @@ their chips.
 - **When an agent's file fails.** The reason stays under the row until you act, and the
   mark becomes words: **Refresh access** or **Try again**. A file that is no
   longer available says so and has no Download.
+
+## Audio
+
+An audio file an answer places on a line of its own, or an agent's audio
+gathered below an answer, is a [file row](#file-rows) whose sheet is **Play**:
+the title over `Audio · 4 MB`, and Download at the end. Nothing is fetched
+before you press Play, in Lean data mode or otherwise. Inside a sentence or a
+table cell it is its underlined title, which downloads it. Audio you send is
+a voice note, as before.
+
+- **Playing.** One press starts it, and the row's second line becomes the
+  position: the time so far, a track and the length. Drag or press the track
+  to skip; with the keyboard, the arrow keys move five seconds and Home and
+  End go to the start and the end. Press again to pause; the position stays.
+  At the end the row is at rest again and says how long the file is. Nothing
+  in the row moves between these states.
+- **One at a time.** Starting a file pauses any other audio in the console,
+  voice notes included. Leaving the conversation stops it. It plays on while
+  the phone is locked where the browser allows that, and the lock screen shows
+  its title.
+- **Where the sound comes from.** The console keeps its own copy of an agent's
+  MP3, M4A, AAC, WAV, Ogg, WebM and FLAC files, up to 20 MiB each, and plays
+  it by its address, so a long file starts before it has all arrived and
+  still plays while the agent is stopped. The copy is made just after the
+  answer arrives; until then, and for a copy that cannot be read, the whole
+  file is read through the agent first and then played. The agent names these
+  types from the file extension, so a file published before this as an
+  unnamed type stays a plain file row.
+- **When it cannot be played.** A format this browser cannot play shows as the
+  plain file row with “This browser can't play this audio. Download it to
+  listen.” A file that could not be loaded says so under the row and keeps
+  Play, to try again. Download and its own failures are as for every row.
+
+The upload route serves a stored audio file with its own type and answers
+`Range` requests for every stored file, which is what lets Safari play it. It
+is still sent as an attachment with `nosniff` and a sandboxing policy, so
+opening its address downloads it and it can never run as a page.
 
 ## PDFs
 

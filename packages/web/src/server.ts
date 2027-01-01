@@ -106,7 +106,7 @@ import {
   startWebNotificationIngress,
   type WebNotificationIngressHandle,
 } from "./notification-ingress.js";
-import { WebService, type CreateWebServiceOptions, type WebServiceLogger, type WebTranscriptShape } from "./service.js";
+import { REPLY_AUDIO_MEDIA_TYPES, WebService, type CreateWebServiceOptions, type WebServiceLogger, type WebTranscriptShape } from "./service.js";
 
 export const DEFAULT_WEB_HOST = "0.0.0.0";
 export const DEFAULT_WEB_PORT = 5050;
@@ -2319,19 +2319,35 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
     throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
   }
   const image = attachment.kind === "image" && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.contentType);
-  res.status(200);
-  res.setHeader("Content-Type", image ? attachment.contentType : "application/octet-stream");
-  res.setHeader("Content-Length", String(info.size));
+  // Audio keeps its own type so a player can be pointed at it. It stays a
+  // download when opened as a page, and no type served here can run as one.
+  const typed = image || REPLY_AUDIO_MEDIA_TYPES.has(attachment.contentType);
+  // One range, as a media element asks for it; several, or a malformed header, get the whole file.
+  const ranges = res.req.range(info.size);
+  const range = Array.isArray(ranges) && ranges.type === "bytes" && ranges.length === 1 ? ranges[0] : undefined;
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+  if (ranges === -1) {
+    await handle.close();
+    res.status(416).setHeader("Content-Range", `bytes */${info.size}`).end();
+    return;
+  }
+  res.status(range === undefined ? 200 : 206);
+  res.setHeader("Content-Type", typed ? attachment.contentType : "application/octet-stream");
+  res.setHeader("Content-Length", String(range === undefined ? info.size : range.end - range.start + 1));
+  if (range !== undefined) res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${info.size}`);
   // An upload id is a fresh UUID whose bytes are written exactly once, so this
   // URL can never change meaning. `no-transform` keeps the declared length
   // honest for the client that streams these bytes back into a Blob.
   res.setHeader("Cache-Control", `private, max-age=${IMMUTABLE_MAX_AGE_SECONDS}, immutable, no-transform`);
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
   res.setHeader("Content-Disposition", contentDisposition(attachment.name, image ? "inline" : "attachment"));
   if (res.req.method === "HEAD") { await handle.close(); res.end(); return; }
-  const stream = handle.createReadStream({ autoClose: false });
-  await pipeline(stream, res).finally(async () => handle.close());
+  const stream = handle.createReadStream({ autoClose: false, ...(range === undefined ? {} : range) });
+  await pipeline(stream, res).catch((error: unknown) => {
+    // A player leaves a request as soon as it has what it asked for: that is not a failure.
+    if ((error as NodeJS.ErrnoException).code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
+  }).finally(async () => handle.close());
 }
 
 const notAVisual = (): WebConsoleError =>

@@ -279,6 +279,13 @@ const REPLY_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif",
 const REPLY_SVG_MEDIA_TYPE = "image/svg+xml";
 /** Kept so it still opens while the agent is stopped; served as a download, which the console draws itself. */
 const REPLY_PDF_MEDIA_TYPE = "application/pdf";
+/**
+ * Audio the console keeps its own copy of and serves as audio, so a player can
+ * be pointed at it and start on the tap. None of these can run as a page.
+ */
+export const REPLY_AUDIO_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/webm", "audio/flac",
+]);
 
 /**
  * Telemetry whose `data` the console actually reads.
@@ -6818,11 +6825,13 @@ export class WebService {
    *
    * Reply artifacts are proxied from the agent and never stored, so without this
    * a generated image dies at the agent's retention deadline and shows broken
-   * whenever that agent is stopped. Raster types, SVG, HTML and PDF. SVG, HTML
-   * and PDF are kept as a `document`, so the upload route keeps serving them as
-   * an octet-stream download; the browser shows an SVG through a typed Blob in
-   * an `<img>`, where its scripts never run, an HTML visual only through the
-   * separate sandboxed `/visual` route, and a PDF by drawing its bytes itself.
+   * whenever that agent is stopped. Raster types, SVG, HTML, PDF and audio.
+   * SVG, HTML and PDF are kept as a `document`, so the upload route keeps
+   * serving them as an octet-stream download; the browser shows an SVG through a
+   * typed Blob in an `<img>`, where its scripts never run, an HTML visual only
+   * through the separate sandboxed `/visual` route, and a PDF by drawing its
+   * bytes itself. Audio is a `document` the route serves as audio, in ranges,
+   * which is what lets a player start it without downloading it first.
    *
    * Entirely best-effort. Every failure leaves the part on its existing
    * capability path, because a stored copy is an optimisation and a turn must
@@ -6834,7 +6843,7 @@ export class WebService {
         if (part.type !== "attachment") continue;
         const mediaType = part.mediaType.toLowerCase();
         if (!REPLY_IMAGE_MEDIA_TYPES.has(mediaType) && mediaType !== REPLY_SVG_MEDIA_TYPE && mediaType !== REPLY_PDF_MEDIA_TYPE
-          && !isVisualMediaType(mediaType)) continue;
+          && !isVisualMediaType(mediaType) && !REPLY_AUDIO_MEDIA_TYPES.has(mediaType)) continue;
         if (part.sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) continue;
         if (this.store.storedReplyAttachment(message.id, part.id) !== undefined) continue;
         const key = WebStore.replyAttachmentId(message.id, part.id);
@@ -6842,6 +6851,11 @@ export class WebService {
         this.persistingReplyImages.add(key);
         try {
           await this.persistReplyImage(threadId, message, part);
+          // A player can only be pointed at a copy it has heard of: an open
+          // console reads the message again and finds its address.
+          if (REPLY_AUDIO_MEDIA_TYPES.has(mediaType) && this.store.storedReplyAttachment(message.id, part.id) !== undefined) {
+            this.emit("message.changed", threadId, { messageId: message.id, updatedAt: message.updatedAt });
+          }
         } catch (error) {
           this.options.logger?.debug?.("Web reply image was not persisted.", {
             threadId,
