@@ -302,8 +302,11 @@ export const VISUAL_FRAME_JS = `(() => {
       const paused = Object.getOwnPropertyDescriptor(Media.prototype, "paused").get;
       const listen = EventTarget.prototype.addEventListener;
       const makeAudio = window.Audio;
-      // Each context the page made, with how to read its state.
-      const contexts = new Map();
+      const construct = Reflect.construct;
+      const apply = Reflect.apply;
+      // Only running contexts are held; the others may be collected.
+      const known = new WeakSet();
+      const running = new Set();
       let quiet = null;
       let check = 0;
       let watching = false;
@@ -313,12 +316,14 @@ export const VISUAL_FRAME_JS = `(() => {
         const head = "RIFF\\x64\\x1f\\x00\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x40\\x1f\\x00\\x00\\x40\\x1f\\x00\\x00\\x01\\x00\\x08\\x00data\\x40\\x1f\\x00\\x00";
         return "data:audio/wav;base64," + btoa(head + "\\x80".repeat(8000));
       };
-      const anyRunning = () => {
-        for (const [context, state] of contexts) if (state(context) === "running") return true;
-        return false;
-      };
+      // Not while a start is still under way: its context may take a moment to run.
       const settle = () => {
-        try { if (quiet !== null && !paused.call(quiet) && !anyRunning()) pause.call(quiet); } catch {}
+        try { if (check === 0 && quiet !== null && running.size === 0) pause.call(quiet); } catch {}
+      };
+      const playQuiet = () => {
+        if (!paused.call(quiet)) return;
+        const started = play.call(quiet);
+        if (started) started.catch(() => {});
       };
       const start = () => {
         try {
@@ -327,18 +332,15 @@ export const VISUAL_FRAME_JS = `(() => {
             quiet = new makeAudio(silence());
             quiet.loop = true;
           }
-          if (paused.call(quiet)) {
-            const started = play.call(quiet);
-            if (started) started.catch(() => {});
-          }
+          playQuiet();
           clearTimeout(check);
           // A context that never started leaves nothing running.
-          check = setTimeout(settle, 2000);
+          check = setTimeout(() => { check = 0; settle(); }, 2000);
         } catch {}
       };
       // A later tap brings it back if the system paused it while a context runs.
       const again = () => {
-        try { if ((quiet === null || paused.call(quiet)) && anyRunning()) start(); } catch {}
+        try { if (running.size > 0 && (quiet === null || paused.call(quiet))) start(); } catch {}
       };
       const wrap = (Original) => {
         let proto = Original.prototype;
@@ -352,11 +354,18 @@ export const VISUAL_FRAME_JS = `(() => {
         const state = (context) => getter.call(context);
         const track = (context) => {
           try {
-            if (contexts.has(context) || !Object.prototype.isPrototypeOf.call(Original.prototype, context)) return;
-            state(context);
-            contexts.set(context, state);
-            listen.call(context, "statechange", () => {
-              try { if (state(context) === "closed") contexts.delete(context); } catch {}
+            if (known.has(context) || !Object.prototype.isPrototypeOf.call(Original.prototype, context)) return;
+            if (state(context) === "running") running.add(context);
+            known.add(context);
+            listen.call(context, "statechange", (event) => {
+              try {
+                const sound = event.currentTarget;
+                if (state(sound) === "running") {
+                  running.add(sound);
+                  // Back after an interruption, such as a call.
+                  if (quiet !== null) playQuiet();
+                } else running.delete(sound);
+              } catch {}
               settle();
             });
             if (!watching) {
@@ -368,13 +377,7 @@ export const VISUAL_FRAME_JS = `(() => {
         const Sound = new Proxy(Original, {
           construct(target, args, newTarget) {
             start();
-            let context;
-            try {
-              context = Reflect.construct(target, args, newTarget);
-            } catch (error) {
-              settle();
-              throw error;
-            }
+            const context = construct(target, args, newTarget);
             track(context);
             return context;
           },
@@ -385,7 +388,7 @@ export const VISUAL_FRAME_JS = `(() => {
             apply(target, context, args) {
               start();
               track(context);
-              return Reflect.apply(target, context, args);
+              return apply(target, context, args);
             },
           });
         }
