@@ -158,15 +158,14 @@ describe("drawing with a browser", () => {
     // Content rows with a quiet 20 px gap every 100 px.
     const busy = (row: number): boolean => row % 100 < 80;
     const heights = [9_000, 20_000];
-    const launch = vi.fn(async () => new FakeBrowser(async (expression) => {
+    const browsers: FakeBrowser[] = [];
+    const launch = vi.fn(async () => { const browser = new FakeBrowser(async (expression) => {
       if (!expression.startsWith("monoPdfExport.page")) return { x: 0, y: 0, width: 300, height: 100 };
       // The drawing page grows its frame to the page's height, at most 16,000 px, and says what the page reported.
       const reported = heights.shift()!;
       return { x: 0, y: 0, width: 640, height: Math.min(PDF_LIMITS.pageHeight, reported), reported };
-    }, busy));
-    const browsers: FakeBrowser[] = [];
-    const pictures = await drawPdfPictures([page("tall"), page("taller"), diagram(0)],
-      options({ launch: async (...args) => { const browser = await launch(...args); browsers.push(browser); return browser; } }));
+    }, busy); browsers.push(browser); return browser; });
+    const pictures = await drawPdfPictures([page("tall"), page("taller"), diagram(0)], options({ launch }));
     const [tall, taller, drawn] = pictures;
     // Past the console's 4,000 px guard, all of it: strips of 3,000 px reaching 2 px into the next.
     expect(tall).toMatchObject({ width: 640, height: 9_000 });

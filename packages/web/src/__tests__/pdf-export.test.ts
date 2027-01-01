@@ -446,6 +446,10 @@ describe("drawn pages, diagrams and images", () => {
     }
     for (const piece of pieces.slice(0, -1)) expect(piece.to % 100).toBe(90);
     expect(pieces.at(-1)!.to).toBe(4_000);
+    // Near the end of the paper the widest quiet run wins: between two blocks, not under a heading.
+    const rows = [[850, 858], [880, 904], [930, 938]] as const;
+    expect(pdfDrawingPieces({ total: 4_000, scale, quiet: rows, space: pageSpace, pageSpace, tail: 20, flows: true })[0])
+      .toEqual({ from: 0, to: 892, newPage: false });
     // Less than a fifth of a page left: the page starts on the next one.
     expect(pdfDrawingPieces({ total: 4_000, scale, quiet, space: 100, pageSpace, tail: 20, flows: true })[0]!.newPage).toBe(true);
     // No quiet run in the space left: next page; none on a whole page: break where the paper ends.

@@ -34,8 +34,9 @@ export function boundedPng(data: Buffer, pixels: number = PDF_LIMITS.imagePixels
  * the current PDF page, a fresh page's `pageSpace`, and the caption's `tail`.
  * A drawing that fits a fresh page is whole: here, or on the next page when
  * it does not fit here. A taller page flows: it starts in the space that is
- * left and breaks in the middle of the lowest quiet run that fits each PDF
- * page (never closer than 40 px to the last break). A new page starts only
+ * left and breaks in the middle of a quiet run that fits each PDF page: the
+ * widest in the last tenth of the paper, else the lowest (never closer than
+ * 40 px to the last break). A new page starts only
  * when less than a fifth of a page is left or no quiet run fits; a whole page
  * with no quiet run breaks where the paper ends. When the rest fits but its
  * caption does not, a last fifth of a page at most moves on with the caption.
@@ -49,14 +50,22 @@ export function pdfDrawingPieces(input: {
   if (!input.flows || total * scale + tail <= pageSpace) {
     return [{ from: 0, to: total, newPage: total * scale + tail > input.space && !atTop(input.space) }];
   }
+  // Near the end of the paper, the widest quiet run wins: the gap between two
+  // blocks rather than the one between a heading and its line.
+  const reach = Math.floor(pageSpace / scale / 10);
   const breakAt = (from: number, limit: number): number | undefined => {
+    let best: { at: number; width: number } | undefined;
     for (let index = quiet.length - 1; index >= 0; index--) {
       const [start, end] = quiet[index]!;
       if (start + 2 > limit) continue;
       const at = Math.min(Math.floor((start + end) / 2), limit, end - 2);
-      return at < from + 40 ? undefined : at;
+      if (at < from + 40) break;
+      const width = Math.min(end, limit) - start;
+      if (best === undefined) best = { at, width };
+      else if (at < limit - reach) break;
+      else if (width > best.width) best = { at, width };
     }
-    return undefined;
+    return best?.at;
   };
   const pieces: Array<{ from: number; to: number; newPage: boolean }> = [];
   let space = input.space; let newPage = false;
