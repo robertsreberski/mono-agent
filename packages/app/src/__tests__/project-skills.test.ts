@@ -68,7 +68,8 @@ describe("managed project skills", () => {
       selectedSkills: ["mono-agent-memory"],
       skillDisclosure: "index",
     });
-    expect(PROJECT_SKILL_VERSION).toBe("2.4.0");
+    expect(PROJECT_SKILL_VERSION).toBe("2.5.0");
+    expect(await readFile(join(dir, "skills", "mono-agent-visuals", "SKILL.md"), "utf8")).toContain("Use 100% width: no `max-width`, centring or side padding");
     expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
     await expect(access(join(dir, "skills", RETIRED, "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
     const memory = await readFile(join(dir, "skills", "mono-agent-memory", "SKILL.md"), "utf8");
