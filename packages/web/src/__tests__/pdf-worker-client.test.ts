@@ -23,6 +23,7 @@ describe("the drawing plan", () => {
     const planned = planPdfWorker(message("```mermaid\npie\n```"), signal());
     workers[0]!.emit("message", { plan: [] });
     await expect(planned).resolves.toEqual([]);
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
     const controller = new AbortController();
     const planning = planPdfWorker(message("```mermaid\npie\n```"), controller.signal);
     controller.abort(new Error("took too long"));

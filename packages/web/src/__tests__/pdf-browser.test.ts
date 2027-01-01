@@ -107,13 +107,15 @@ describe("the PDF export's browser", () => {
   it("kills the helpers of a launcher that exits without answering", async () => {
     const dir = await folder();
     const seconds = 4000 + Math.floor(Math.random() * 50_000);
+    const go = join(dir, "go");
     const fake = join(dir, "browser.sh");
-    await writeFile(fake, `#!/bin/sh\nsleep ${seconds} &\nsleep 0.4\n`);
+    await writeFile(fake, `#!/bin/sh\nsleep ${seconds} &\nwhile [ ! -e "${go}" ]; do sleep 0.05; done\n`);
     await chmod(fake, 0o755);
-    const launching = launchPdfBrowser(fake, { signal: new AbortController().signal, timeoutMs: 5_000 });
+    const launching = launchPdfBrowser(fake, { signal: new AbortController().signal, timeoutMs: 20_000 });
     launching.catch(() => undefined);
-    // Positive control: the helper ran.
-    await vi.waitFor(() => expect(running(`sleep ${seconds}`)).toHaveLength(1), { timeout: 350, interval: 20 });
+    // Positive control: the helper ran; only then does the launcher leave.
+    await vi.waitFor(() => expect(running(`sleep ${seconds}`)).toHaveLength(1), { timeout: 10_000, interval: 50 });
+    await writeFile(go, "");
     await expect(launching).rejects.toThrow();
     await vi.waitFor(() => expect(running(`sleep ${seconds}`)).toEqual([]));
   });
