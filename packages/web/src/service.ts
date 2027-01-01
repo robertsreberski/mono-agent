@@ -13,8 +13,12 @@ import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type Capabi
 import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
 import { constants as fsConstants } from "node:fs";
 import { open as openAttachment } from "node:fs/promises";
-import { PDF_LIMITS, pdfConversation, pdfFilename, pdfImagePixels, type PdfImage, type PdfAttachment } from "./pdf-model.js";
+import { PDF_LIMITS, pdfConversation, pdfDrawPlan, pdfFilename, pdfImagePixels, type PdfImage, type PdfAttachment, type PdfPicture } from "./pdf-model.js";
 import { renderPdfWorker } from "./pdf-worker-client.js";
+import { findPdfBrowser } from "./pdf-browser.js";
+import { drawPdfPictures } from "./pdf-visuals.js";
+import { DEFAULT_WEB_THEME, type WebTheme } from "./appearance-contract.js";
+import { fileURLToPath } from "node:url";
 import { loadVoiceConfig, type WebVoiceConfig } from "./voice-config.js";
 import { WebTranscriptions, WEB_VOICE_LIMITS, type VoiceOperation } from "./transcription.js";
 import { dataLayers, isUpkeepTelemetry, upkeepTelemetryData } from "./message-cost.js";
@@ -495,6 +499,12 @@ export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOp
   readonly pushDnsResolver?: WebPushDnsResolver;
   readonly pushDispatchIntervalMs?: number;
   readonly pushRandom?: () => number;
+  /**
+   * Test/embedding seam: the browser the PDF export draws HTML pages,
+   * diagrams and images with, or null for none. Production finds an installed
+   * Chrome, Chromium or Edge.
+   */
+  readonly pdfBrowser?: string | null;
 }
 
 interface ActiveTurn {
@@ -1632,13 +1642,23 @@ export class WebService {
   }
 
   private pdfExportController: AbortController | undefined;
+  /** The export's drawing, awaited on stop so no browser outlives the service. */
+  private pdfDrawing: Promise<unknown> | undefined;
 
-  async exportPdf(id: string, signal?: AbortSignal): Promise<{ bytes: Buffer; filename: string }> {
+  /**
+   * The conversation as a PDF. HTML pages, Mermaid diagrams, SVG, WebP and GIF
+   * are drawn in an installed browser in the console's `theme` (the built
+   * console in `staticDir` supplies the diagram renderer); without one they
+   * are named.
+   */
+  async exportPdf(id: string, signal?: AbortSignal, options: { readonly theme?: WebTheme; readonly staticDir?: string } = {}): Promise<{ bytes: Buffer; filename: string }> {
     if (this.stopped) throw new WebConsoleError("service_stopping", "The web service is stopping.", 503);
     if (this.pdfExportController !== undefined) throw new WebConsoleError("pdf_busy", "Another PDF is being generated. Try again shortly.", 429);
     const controller = new AbortController();
     this.pdfExportController = controller;
-    const timeout = setTimeout(() => controller.abort(new WebConsoleError("pdf_timeout", "PDF export took too long. Try a shorter conversation.", 504)), PDF_LIMITS.timeoutMs);
+    const started = Date.now();
+    const expire = (): void => controller.abort(new WebConsoleError("pdf_timeout", "PDF export took too long. Try a shorter conversation.", 504));
+    let timeout = setTimeout(expire, PDF_LIMITS.timeoutMs);
     const abort = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     try {
       abort.throwIfAborted();
@@ -1663,7 +1683,26 @@ export class WebService {
           images.push({ key: attachment.key, bytes: data });
         } catch { abort.throwIfAborted(); /* Named placeholder; do not expose internal diagnostics. */ }
       }
-      return { bytes: await renderPdfWorker(conversation, images, abort, this.options.logger), filename: pdfFilename(thread.title) };
+      let pictures: PdfPicture[] = [];
+      const plan = pdfDrawPlan(conversation);
+      if (plan.length > 0) {
+        // Drawing gets its own share of time on top of the export's.
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, Math.max(0, started + PDF_LIMITS.timeoutMs + PDF_LIMITS.drawTimeoutMs - Date.now()));
+        const drawing = drawPdfPictures(plan, {
+          executable: this.options.pdfBrowser !== undefined ? this.options.pdfBrowser : findPdfBrowser() ?? null,
+          theme: options.theme ?? DEFAULT_WEB_THEME,
+          staticDir: options.staticDir ?? fileURLToPath(new URL("../webapp/dist", import.meta.url)),
+          signal: abort,
+          deadline: Date.now() + PDF_LIMITS.drawTimeoutMs,
+          bytes: PDF_LIMITS.totalImageBytes - bytes,
+          read: (attachment, readSignal) => this.pdfAttachmentBytes(thread.id, attachment, readSignal),
+          ...(this.options.logger === undefined ? {} : { logger: this.options.logger }),
+        });
+        this.pdfDrawing = drawing;
+        try { pictures = await drawing; } finally { this.pdfDrawing = undefined; }
+      }
+      return { bytes: await renderPdfWorker(conversation, images, abort, this.options.logger, pictures), filename: pdfFilename(thread.title) };
     } finally { clearTimeout(timeout); this.pdfExportController = undefined; }
   }
 
@@ -3918,6 +3957,8 @@ export class WebService {
     this.stopped = true;
     this.transcriptions.stop();
     this.pdfExportController?.abort(new WebConsoleError("service_stopping", "The web service is stopping.", 503));
+    // The abort has killed its browser; wait for the profile to go too.
+    const pdfDrawing = this.pdfDrawing?.catch(() => undefined);
     if (this.discoveryTimer !== undefined) clearInterval(this.discoveryTimer);
     if (this.purgeTimer !== undefined) clearInterval(this.purgeTimer);
     if (this.wakeTimer !== undefined) clearInterval(this.wakeTimer);
@@ -3959,6 +4000,7 @@ export class WebService {
     await Promise.allSettled(activeNotifications);
     await Promise.allSettled(askWatches.map((watch) => watch.promise));
     await this.pushDispatcher.stopAndDrain(5_000);
+    await pdfDrawing;
     if (pendingRefresh !== undefined) await pendingRefresh.catch(() => undefined);
     if (pendingPurge !== undefined) await pendingPurge.catch(() => undefined);
     await Promise.allSettled(this.settingsReconciles.values());

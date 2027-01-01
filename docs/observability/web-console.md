@@ -221,22 +221,52 @@ messages retain their attachment names.
 
 Markdown headings, lists, emphasis, code, tables and safe links are supported.
 Grid table cells are plain text; inline formatting and clickable links are not
-preserved there.
-HTML, interactive apps, diagrams and math are not rendered. PNG/JPEG attachments
-use natural size (downscaled to fit), with a small muted filename caption. Owned
-Markdown images render at their authored position, without a duplicate at the
-message's end; remaining attachments follow the text. Image-bearing tables flow
-in row/column order with column labels. Remote, unowned and data-URL images remain
-short placeholders and are never fetched. Only already-owned uploads or message-bound agent
-artifacts can be read; remote image URLs and local paths are never fetched.
-Unsupported, expired, offline, corrupt or over-budget files get named placeholders.
+preserved there. Interactive apps and math are not rendered. PNG/JPEG attachments
+use natural size (downscaled to fit). Owned Markdown images render at their
+authored position, without a duplicate at the message's end; remaining
+attachments follow the text. Image-bearing tables flow in row/column order with
+column labels. Remote, unowned and data-URL images remain short placeholders and
+are never fetched. Only already-owned uploads or message-bound agent artifacts
+can be read, the console's stored copy first, so pictures export while the agent
+is stopped; remote image URLs and local paths are never fetched. Unsupported,
+expired, offline, corrupt or over-budget files get named placeholders.
+
+HTML pages, Mermaid diagrams, SVG, WebP and GIF are drawn where the answer places
+them, as the console first shows them in its light scheme and its theme: a page
+640 CSS px wide, following its reported height up to the console's 4,000 px
+guard; a diagram in the console's renderer and colours, up to 560 px tall; an
+image at its own size. Each picture has a small muted caption: the reference's
+label, or the file name when there is none (a diagram's own title). SVG, WebP and
+GIF gathered below an answer follow its text as pictures; an HTML page gathered
+there stays a named file, as in the console. PDFs, audio and other files stay
+names. A page taller than a PDF page continues on the next ones at full width,
+broken on a quiet row where one exists; past 4,000 px the PDF says the rest is
+not included. Text stays selectable; the pictures are images.
+
+The drawing uses a browser already installed on the console's computer (Google
+Chrome, Chromium or Microsoft Edge, in the usual macOS and Linux places); nothing
+is downloaded and there is no setting. It starts headless, without a window or
+Dock icon, only for an export with something to draw, in a fresh temporary
+profile with Chrome's own sandbox on, and is killed with every helper process
+and its profile removed when the drawing ends, fails, times out, the download is
+cancelled or the service stops. Every request it makes is answered by the
+console itself: the page with the `/visual` route's exact document and headers,
+and the console's own built assets; DNS, proxied connections and WebRTC are
+refused. Each item has 10 seconds; a page that does not finish in time, or one
+that cannot be drawn, is a named line (for example `[Page not drawn: Weekly
+visitors — it took too long to draw]`) and the export still succeeds. Without a
+browser each page or image is named the same way and each diagram stays its
+code.
 
 Exports are bounded: 2,000 stored rows / 32 MiB source JSON, 2 MiB message text /
 200,000 characters each for a message's text and its quote (separate limits),
 100,000 Markdown nodes / 32 nesting levels,
 20 table columns / 1,000 rows, 500 PDF pages / 32 MiB output, and a 30-second
-deadline. Only one export runs at a time (retry if busy). Images are limited to
-20 attempts, 5 MiB each / 20 MiB total, 4 megapixels each / 16 megapixels total.
+deadline, with 60 seconds more when there is something to draw. Only one export
+runs at a time (retry if busy). Images are limited to 20 attempts, 5 MiB each /
+20 MiB total, 4 megapixels each / 16 megapixels total. At most 20 pages,
+diagrams and images are drawn, from files of 5 MiB or less; their PNGs share
+the 20 MiB image budget and are limited to 96 megapixels together.
 Oversized conversations fail explicitly rather than exporting a truncated tail.
 No export is stored on the service; the generated download remains in browser
 memory until dismissed or navigation. No configuration is needed. The existing
@@ -2231,8 +2261,8 @@ with no file shows as its plain title and grants nothing.
   keeps serving SVG as a download. Lean mode keeps pictures, SVG included,
   tap-to-load.
 - Search, thread previews, job cards, push previews and **Copy** show each
-  reference as its title. PDF export prints a referenced raster picture in place
-  and names any other referenced file there.
+  reference as its title. PDF export prints a referenced picture or HTML page in
+  place and names any other referenced file there.
 
 A picture's bytes are bought once, whatever the transcript does around it. The
 same image identity is fetched a single time and shared from one in-memory blob
@@ -2324,8 +2354,9 @@ too, reload the console.
 In Lean data mode a diagram shows its source and **Draw diagram** until the
 renderer is cached. That first tap is consent for the renderer as a whole:
 other diagram types, and the renderer's own updates, then load as they are
-needed without asking again. Telegram, Slack and PDF export keep the block as
-code.
+needed without asking again. Telegram and Slack keep the block as code; PDF
+export draws it with the same renderer and colours, and keeps the code when it
+cannot.
 
 ## HTML visuals
 
@@ -2422,8 +2453,9 @@ origin, and WebKit grants the lock only with `*`.
    Links belong in the answer's text.
 6. **Firefox and real iPhones** are not tested.
 
-Telegram, Slack and PDF export are unchanged: the HTML file arrives as an
-attachment, or is named in the PDF.
+Telegram and Slack are unchanged: the HTML file arrives as an attachment. PDF
+export draws a placed page as the console first shows it, and names one
+gathered below the answer.
 
 ## File rows
 

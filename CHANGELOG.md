@@ -28,6 +28,15 @@
   files as audio; a `.webm` file plays when the agent names it `audio/webm`.
 - Tell agents to let HTML visuals fill the width, with no outer maximum
   width, centring or side padding: the console already sets that space.
+- Draw HTML pages, Mermaid diagrams, SVG, WebP and GIF in the web console's
+  PDF export where the answer places them, as the console first shows them in
+  its light scheme and theme, captioned with their titles. A page taller than
+  a PDF page continues on the next ones, up to the console's 4,000 px. The
+  export uses Chrome, Chromium or Edge already installed on the console's
+  computer, headless, without network and only for that export; without one,
+  or when an item fails or takes longer than 10 seconds, the item is a named
+  line and the export still succeeds. Pictures export from the console's own
+  copies while the agent is stopped.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

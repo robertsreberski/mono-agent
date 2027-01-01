@@ -8,18 +8,19 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { startWebServer, type WebServerHandle } from "../server.js";
 import { WebService } from "../service.js";
 import * as worker from "../pdf-worker-client.js";
+import * as visuals from "../pdf-visuals.js";
 import { PDF_LIMITS } from "../pdf-model.js";
 import { fakeDiscoveredAgent, operatorFetch } from "./helpers.js";
 import { isPdfImageOperator } from "./pdf-test-helpers.js";
 
 const handles: WebServerHandle[] = []; const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(handles.splice(0).map((s) => s.stop())); await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true }))); });
-async function setup() {
+async function setup(extra: { readonly pdfBrowser?: string | null } = {}) {
   const cache = new URL("../../../../node_modules/.cache/", import.meta.url);
   await mkdir(cache, { recursive: true }); const root = await mkdtemp(fileURLToPath(new URL("pdf-test-", cache))); roots.push(root);
   const fetchImpl = vi.fn(operatorFetch());
   const handle = await startWebServer({ port: 0, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
-    discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl }); handles.push(handle);
+    discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl, ...extra }); handles.push(handle);
   const base = `http://127.0.0.1:${handle.port}`;
   const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "agent-one", title: "Żółć / garden" }) });
   const id = ((await created.json()) as { thread: { id: string } }).thread.id;
@@ -121,6 +122,85 @@ describe("PDF HTTP public boundary", () => {
       s.database.prepare("UPDATE attachments SET thread_id = ? WHERE id = 'owned-image'").run(foreign);
       expect(await countImages()).toBe(0);
     } finally { s.database.close(); }
+  });
+
+  it("reads reply pictures from the console's stored copy while the agent is stopped", async () => {
+    const s = await setup({ pdfBrowser: null });
+    try {
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS1sAAAAASUVORK5CYII=", "base64");
+      s.insert("reply", "assistant", [{ type: "text", text: "A fictional plan: ![Garden photo](reply-part:photo)" },
+        { type: "attachment", id: "photo", artifactId: "artifact-photo", name: "garden.png", mediaType: "image/png", sizeBytes: png.length, integrityId: `sha256:${"0".repeat(64)}` }]);
+      await writeFile(join(s.handle.stateDir, "uploads", "reply-copy.bin"), png);
+      s.database.prepare(`INSERT INTO attachments (id, thread_id, message_id, name, content_type, size_bytes, kind, status, uploaded, origin, storage_name, created_at, updated_at)
+        VALUES ('reply:reply:photo', ?, 'reply', 'garden.png', 'image/png', ?, 'image', 'committed', 1, 'reply', 'reply-copy.bin', '2025-01-01', '2025-01-01')`).run(s.id, png.length);
+      // The agent is gone: nothing it served could answer.
+      s.fetchImpl.mockClear();
+      s.fetchImpl.mockRejectedValue(new Error("agent stopped"));
+      const response = await s.post(); expect(response.status).toBe(200);
+      const task = getDocument({ data: new Uint8Array(await response.arrayBuffer()) }); const pdf = await task.promise;
+      const page = await pdf.getPage(1);
+      expect((await page.getOperatorList()).fnArray.filter(isPdfImageOperator)).toHaveLength(1);
+      expect((await page.getTextContent()).items.map((item) => "str" in item ? item.str : "").join(" ")).toContain("Garden photo");
+      await task.destroy();
+      expect(s.fetchImpl.mock.calls.filter(([url]) => /artifact/u.test(String(url)))).toEqual([]);
+      // Control: without the stored copy the stopped agent leaves only the name.
+      s.database.prepare("DELETE FROM attachments WHERE id = 'reply:reply:photo'").run();
+      const without = getDocument({ data: new Uint8Array(await (await s.post()).arrayBuffer()) }); const named = await without.promise;
+      const first = await named.getPage(1);
+      expect((await first.getOperatorList()).fnArray.filter(isPdfImageOperator)).toHaveLength(0);
+      expect((await first.getTextContent()).items.map((item) => "str" in item ? item.str : "").join(" ")).toContain("[Image unavailable: Garden photo]");
+      await without.destroy();
+    } finally { s.database.close(); }
+  });
+
+  it("without a browser, still exports, naming each page and keeping each diagram's source", async () => {
+    const s = await setup({ pdfBrowser: null });
+    try {
+      s.insert("reply", "assistant", [{ type: "text", text: "Before.\n\n![Weekly visitors](reply-part:chart)\n\n```mermaid\nflowchart LR\n  A[Seeds] --> B[Sprouts]\n```\n\nAfter." },
+        { type: "attachment", id: "chart", artifactId: "artifact-chart", name: "visitors.html", mediaType: "text/html", sizeBytes: 40, integrityId: `sha256:${"0".repeat(64)}` }]);
+      const response = await s.post(); expect(response.status).toBe(200);
+      const task = getDocument({ data: new Uint8Array(await response.arrayBuffer()) }); const pdf = await task.promise;
+      const text = (await (await pdf.getPage(1)).getTextContent()).items.map((item) => "str" in item ? item.str : "").join(" ");
+      await task.destroy();
+      expect(text).toContain("[Page not drawn: Weekly visitors — drawing it needs Chrome, Chromium or Edge on the console's computer]");
+      expect(text).toMatch(/A\[Seeds\]/u);
+    } finally { s.database.close(); }
+  });
+
+  it("gives an export with something to draw the drawing's time on top of its own", async () => {
+    const cache = new URL("../../../../node_modules/.cache/", import.meta.url); await mkdir(cache, { recursive: true });
+    const root = await mkdtemp(fileURLToPath(new URL("pdf-service-", cache))); roots.push(root);
+    const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl: operatorFetch() });
+    try {
+      const thread = service.createThread("agent-one");
+      const database = new DatabaseSync(join(root, "state", "state.sqlite"));
+      database.prepare("INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status) VALUES ('m', ?, 'assistant', ?, '2025-01-01', '2025-01-01', 'complete')")
+        .run(thread.id, JSON.stringify([{ type: "text", text: "```mermaid\nflowchart LR\n  A --> B\n```" }]));
+      database.close();
+      let drawingSignal: AbortSignal | undefined;
+      vi.spyOn(visuals, "drawPdfPictures").mockImplementation(async (_items, options) => new Promise((_resolve, reject) => {
+        drawingSignal = options.signal;
+        options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+      }));
+      vi.useFakeTimers();
+      const exporting = service.exportPdf(thread.id); const assertion = expect(exporting).rejects.toMatchObject({ code: "pdf_timeout" });
+      await vi.advanceTimersByTimeAsync(PDF_LIMITS.timeoutMs + 1_000);
+      expect(drawingSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(PDF_LIMITS.drawTimeoutMs);
+      await assertion;
+      expect(drawingSignal?.aborted).toBe(true);
+      vi.useRealTimers();
+      // Stopping the service cancels the drawing and waits for it to let go.
+      let settled = false;
+      const stopping = service.exportPdf(thread.id);
+      const stoppedExport = expect(stopping).rejects.toMatchObject({ code: "service_stopping" });
+      await vi.waitFor(() => expect(drawingSignal?.aborted).toBe(false));
+      const stop = service.stop().then(() => { settled = true; });
+      await stoppedExport;
+      expect(drawingSignal?.aborted).toBe(true);
+      await stop;
+      expect(settled).toBe(true);
+    } finally { vi.useRealTimers(); await service.stop(); }
   });
 
   it("bounds concurrent work and cancels the real worker without retaining the admission lock", async () => {

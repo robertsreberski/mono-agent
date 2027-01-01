@@ -2,26 +2,11 @@ import { WebConsoleError } from "./errors.js";
 import { inflateSync } from "node:zlib";
 import PDFDocument from "pdfkit";
 import { fileURLToPath } from "node:url";
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkGfm from "remark-gfm";
-import { PDF_LIMITS, pdfTooLarge, pdfExportDate, type PdfConversation, type PdfImage, type PdfAttachment } from "./pdf-model.js";
-import { parseReplyReference } from "@mono-agent/contracts/reply-references";
+import { PDF_LIMITS, pdfTooLarge, pdfExportDate, parsePdfMarkdown, pdfOwnedAttachment, pdfDiagramKey, isMermaid, pdfDrawKind,
+  type MdNode, type PdfConversation, type PdfImage, type PdfAttachment, type PdfPicture, type PdfDrawFailure } from "./pdf-model.js";
+import { diagramTitle } from "./diagram-title.js";
 
-interface MdNode {
-  readonly type: string;
-  readonly value?: string | undefined;
-  readonly url?: string | undefined;
-  readonly identifier?: string | undefined;
-  readonly alt?: string | null | undefined;
-  readonly depth?: number | undefined;
-  readonly ordered?: boolean | null | undefined;
-  readonly start?: number | null | undefined;
-  readonly checked?: boolean | null | undefined;
-  readonly children?: readonly MdNode[] | undefined;
-}
-interface Run { text: string; bold?: boolean; italic?: boolean; mono?: boolean; strike?: boolean; link?: string | undefined; attachment?: PdfAttachment }
-const parser = unified().use(remarkParse).use(remarkGfm);
+interface Run { text: string; bold?: boolean; italic?: boolean; mono?: boolean; strike?: boolean; link?: string | undefined; attachment?: PdfAttachment; label?: string }
 const font = (name: string): string => fileURLToPath(new URL(`../assets/pdf-fonts/${name}.ttf`, import.meta.url));
 const safeLink = (url: string | undefined): string | undefined => {
   if (!url) return undefined;
@@ -45,7 +30,7 @@ export function boundedPng(data: Buffer): void {
 }
 
 /** Pure document input, with no filesystem paths or network access from Markdown. */
-export async function renderPdf(input: PdfConversation, images: readonly PdfImage[] = []): Promise<Buffer> {
+export async function renderPdf(input: PdfConversation, images: readonly PdfImage[] = [], pictures: readonly PdfPicture[] = []): Promise<Buffer> {
   const doc = new PDFDocument({ size: "A4", margin: 48, bufferPages: false,
     font: font("NotoSans-Regular"), info: { Title: input.title, Creator: "mono-agent conversation export" } });
   doc.registerFont("body", font("NotoSans-Regular"));
@@ -67,6 +52,7 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
   doc.on("pageAdded", () => { if (++pageCount > PDF_LIMITS.pages) throw pdfTooLarge(); });
   const width = doc.page.width - 96;
   const imageMap = new Map(images.map((i) => [i.key, Buffer.from(i.bytes)]));
+  const pictureMap = new Map(pictures.map((p) => [p.key, p]));
   let quoteDepth = 0;
   const proseColor = (): string => quoteDepth > 0 ? "#687078" : "#20252b";
   const body = (): void => { doc.font("body").fontSize(10).fillColor(proseColor()); };
@@ -85,7 +71,7 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
       prose = []; doc.x = 48;
     };
     for (const run of runs) {
-      if (run.attachment) { flush(); inlineAttachments.add(run.attachment.key); image(run.attachment, indent); }
+      if (run.attachment) { flush(); inlineAttachments.add(run.attachment.key); image(run.attachment, indent, run.label); }
       else prose.push(run);
     }
     flush();
@@ -124,7 +110,62 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
     }
     gap();
   };
-  const image = (a: PdfAttachment, indent = 0): void => {
+  const captionText = (text: string, indent: number): void => {
+    doc.font("body").fontSize(9).fillColor("#59616a");
+    doc.text(text, 48 + indent, doc.y, { width: width - indent });
+  };
+  // A drawing, at the scale the console shows it: a page or diagram maps its
+  // 640 CSS px column onto the text width; an image is sized like PNG/JPEG.
+  // Slices that do not fit start the next PDF page; none is ever shrunk.
+  const drawing = (p: Extract<PdfPicture, { slices: unknown }>, caption: string, indent: number): boolean => {
+    const available = width - indent;
+    const scale = p.kind === "image" ? Math.min(1, available / p.width, 280 / p.height) : available / PDF_LIMITS.drawWidth;
+    // Every slice is opened before any is drawn: a bad one names the whole
+    // drawing instead of leaving half of it.
+    let slices: unknown[];
+    try {
+      slices = p.slices.map((slice) => {
+        const data = Buffer.from(slice.bytes);
+        if (data[0] !== 137) throw new Error("Not a PNG");
+        boundedPng(data);
+        return (doc as typeof doc & { openImage(bytes: Buffer): unknown }).openImage(data);
+      });
+    } catch { return false; }
+    doc.font("body").fontSize(9);
+    const captionHeight = doc.heightOfString(caption, { width: available });
+    const top = 48; const bottom = doc.page.height - 48;
+    slices.forEach((slice, index) => {
+      const height = p.slices[index]!.height * scale;
+      const last = index === slices.length - 1;
+      const needed = height + (last ? 5 + captionHeight : 0);
+      if (doc.y + needed > bottom && doc.y > top + 1) doc.addPage();
+      const y = doc.y;
+      doc.image(slice as Buffer, 48 + indent, y, { width: p.width * scale, height });
+      doc.y = y + height;
+    });
+    doc.y += 5;
+    if (p.cut) {
+      captionText(`Shown to ${PDF_LIMITS.pageHeight.toLocaleString("en-US")} px, as the console shows it; the rest of this page is not in the PDF.`, indent);
+    }
+    captionText(caption, indent); gap(); return true;
+  };
+  const notDrawn = (noun: string, caption: string, failure: PdfDrawFailure): string => failure === "unavailable"
+    ? `[${noun} unavailable: ${caption}]`
+    : `[${noun} not drawn: ${caption} — ${{
+      "no-browser": "drawing it needs Chrome, Chromium or Edge on the console's computer",
+      failed: "it could not be drawn",
+      timeout: "it took too long to draw",
+      limit: "the export's limit for drawn pictures was reached",
+    }[failure]}]`;
+  const image = (a: PdfAttachment, indent = 0, label?: string): void => {
+    const caption = label?.trim() || a.name;
+    const drawKind = pdfDrawKind(a.mediaType);
+    const picture = pictureMap.get(a.key);
+    if (drawKind !== undefined && picture !== undefined) {
+      if ("slices" in picture && drawing(picture, caption, indent)) return;
+      body(); doc.text(notDrawn(drawKind === "page" ? "Page" : "Image", caption, "failure" in picture ? picture.failure : "failed"),
+        48 + indent, doc.y, { width: width - indent }); gap(); return;
+    }
     const data = imageMap.get(a.key);
     const supported = a.mediaType === "image/png" || a.mediaType === "image/jpeg";
     if (data && supported) {
@@ -139,21 +180,21 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
         // One pixel is one point; downscale only, preserving the aspect ratio.
         const scale = Math.min(1, (width - indent) / intrinsicWidth, 280 / intrinsicHeight);
         const imageWidth = intrinsicWidth * scale; const imageHeight = intrinsicHeight * scale;
-        const caption = { width: width - indent };
+        const captionBox = { width: width - indent };
         doc.font("body").fontSize(9).fillColor("#59616a");
-        const captionHeight = doc.heightOfString(a.name, caption);
+        const captionHeight = doc.heightOfString(caption, captionBox);
         if (doc.y + imageHeight + 5 + captionHeight > doc.page.height - 48) doc.addPage();
         const y = doc.y;
         doc.image(data, 48 + indent, y, { width: imageWidth, height: imageHeight });
         doc.y = y + imageHeight + 5;
         doc.font("body").fontSize(9).fillColor("#59616a");
-        doc.text(a.name, 48 + indent, doc.y, caption); gap(); return;
+        doc.text(caption, 48 + indent, doc.y, captionBox); gap(); return;
       } catch (error) {
         if (error instanceof WebConsoleError) throw error;
         // Corrupt/unavailable supported images retain their names.
       }
     }
-    const placeholder = supported ? `[Image unavailable: ${a.name}]`
+    const placeholder = supported ? `[Image unavailable: ${caption}]`
       : a.mediaType.startsWith("image/") ? `[Attachment: ${a.name} — not embedded]` : `[Attachment: ${a.name}]`;
     body(); doc.text(placeholder, 48 + indent, doc.y, { width: width - indent }); gap();
   };
@@ -162,8 +203,9 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
     doc.font("body").fontSize(9).fillColor("#59616a").text(`Exported ${pdfExportDate(input.exportedAt)}`); gap();
     if (input.replyInProgress) { body(); doc.text("An in-progress reply is not included."); gap(); }
     if (input.messages.length === 0) { body(); doc.text("No messages to export."); }
-    for (const message of input.messages) {
+    for (const [messageIndex, message] of input.messages.entries()) {
       inlineAttachments.clear();
+      let diagrams = 0;
       body();
       if (doc.y > doc.page.height - 110) doc.addPage();
       doc.save().lineWidth(0.5).strokeColor("#d0d5da").moveTo(48, doc.y).lineTo(48 + width, doc.y).stroke().restore();
@@ -172,7 +214,7 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
       if (message.status) doc.font("body").fontSize(9).text(message.status);
       gap(); body();
       if (message.quote) { quoteDepth++; rich([{ text: message.quote, italic: true }], 16); quoteDepth--; gap(); }
-      const tree: MdNode = parser.parse(message.text);
+      const tree = parsePdfMarkdown(message.text);
       const definitions = new Map<string, string>();
       const validate = (node: MdNode, depth: number): void => {
         if (++nodes > PDF_LIMITS.nodes || depth > PDF_LIMITS.depth) throw pdfTooLarge();
@@ -182,27 +224,7 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
         node.children?.forEach((n) => validate(n, depth + 1));
       };
       validate(tree, 0);
-      const ownedImage = (url: string | undefined): PdfAttachment | undefined => {
-        // An in-place reference names one of THIS message's reply files by id;
-        // anywhere else it resolves to nothing.
-        const reference = url === undefined ? undefined : parseReplyReference(url);
-        if (reference !== undefined) {
-          return reference.kind === "part"
-            ? message.attachments.find((a) => a.origin === "reply" && a.id === reference.partId)
-            : undefined;
-        }
-        // Match only known message-bound routes. Never interpret URL authority,
-        // local paths, data URLs or arbitrary upload IDs as a file to load.
-        if (!url?.startsWith("/api/v1/")) return undefined;
-        return message.attachments.find((a) => {
-          const path = a.origin === "upload" ? `/api/v1/uploads/${encodeURIComponent(a.id)}/content`
-            : `/api/v1/threads/`;
-          if (a.origin === "upload") return url.split("?", 1)[0] === path;
-          const match = /^\/api\/v1\/threads\/([^/]+)\/messages\/([^/]+)\/reply-attachments\/([^/?]+)\/content(?:\?|$)/u.exec(url);
-          try { return match !== null && decodeURIComponent(match[1]!) === a.threadId
-            && decodeURIComponent(match[2]!) === a.messageId && decodeURIComponent(match[3]!) === a.id; } catch { return false; }
-        });
-      };
+      const ownedImage = (url: string | undefined): PdfAttachment | undefined => pdfOwnedAttachment(message, url);
       const inline = (node: MdNode, style: Omit<Run, "text" | "attachment"> = {}): Run[] => {
         switch (node.type) {
           case "text": return [{ text: node.value ?? "", ...style }];
@@ -215,7 +237,7 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
             { ...style, link: safeLink(node.url ?? definitions.get(node.identifier?.toLowerCase() ?? "")) }));
           case "image": case "imageReference": {
             const a = ownedImage(node.url ?? definitions.get(node.identifier?.toLowerCase() ?? ""));
-            return a ? [{ text: "", attachment: a }]
+            return a ? [{ text: "", attachment: a, ...(node.alt ? { label: node.alt } : {}) }]
               : [{ text: `[Image not included: ${node.alt || "image"}]`, ...style }];
           }
           case "html": return []; // Never export active HTML or hidden markup.
@@ -229,7 +251,12 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
           case "paragraph": rich((node.children ?? []).flatMap((n) => inline(n)), indent); gap(); break;
           case "heading": rich((node.children ?? []).flatMap((n) => inline(n, { bold: true })), indent,
             Math.max(10, 13 - Math.min(node.depth ?? 1, 6))); gap(); break;
-          case "code": code(node.value ?? "", indent); break;
+          case "code": {
+            // A diagram the browser drew; one it could not draw stays its source.
+            const picture = isMermaid(node) ? pictureMap.get(pdfDiagramKey(messageIndex, diagrams++)) : undefined;
+            if (picture !== undefined && "slices" in picture && drawing(picture, diagramTitle(node.value ?? ""), indent)) break;
+            code(node.value ?? "", indent); break;
+          }
           case "blockquote": quoteDepth++;
             try { node.children?.forEach((n) => block(n, indent + 16)); } finally { quoteDepth--; }
             break;

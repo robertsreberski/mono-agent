@@ -352,8 +352,9 @@ jobs:
     # agent-browser CLI driving tabs through them. Also PR A's side-panel
     # embedding regression, the diagram renderer's precache and offline
     # check, an HTML visual through its real /visual route, PDFs drawn under
-    # the console's real policy and offline, and audio played from the real
-    # upload route, which need the same built server.
+    # the console's real policy and offline, audio played from the real
+    # upload route, and a PDF export drawn by the runner's installed Chrome,
+    # which need the same built server.
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -390,7 +391,7 @@ jobs:
           VITE_CHROME_EXTENSION_E2E: "1"
           VITE_EXTENSION_EMBED_SERVER: "1"
           VITE_DIAGRAM_SERVER: "1"
-        run: pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx src/components/ReplyDiagram.browser.test.tsx src/components/ReplyVisual.browser.test.tsx src/components/ReplyPdf.browser.test.tsx src/components/ReplyAudio.browser.test.tsx
+        run: pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx src/components/ReplyDiagram.browser.test.tsx src/components/ReplyVisual.browser.test.tsx src/components/ReplyPdf.browser.test.tsx src/components/ReplyAudio.browser.test.tsx src/PdfExportVisuals.browser.test.tsx
 
   release-dry-run:
     name: Release dry run

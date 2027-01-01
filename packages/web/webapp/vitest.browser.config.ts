@@ -7,6 +7,7 @@ import { checkAgentLogos } from "./scripts/agent-logo-browser-command";
 import { checkChromeExtension } from "./scripts/chrome-extension-browser-command";
 import { checkDiagramRenderer } from "./scripts/diagram-browser-command";
 import { checkPdfServer } from "./scripts/pdf-browser-command";
+import { checkPdfExportVisuals } from "./scripts/pdf-export-browser-command";
 import { checkAudioServer, replyAudioRequests, routeReplyAudio, tapReplyAudio } from "./scripts/reply-audio-browser-command";
 import { checkVisualServer, focusInsideReplyVisual, replyVisualTrees, inspectReplyVisuals, pressEscapeInReplyVisual, reachEndOfReplyVisuals, recordVisualSound, replyVisualRequests, routeReplyVisuals, tapInReplyVisual, visualSound } from "./scripts/reply-visual-browser-command";
 import { checkExtensionEmbed } from "./scripts/extension-embed-browser-command";
@@ -456,7 +457,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkDiagramRenderer, checkPdfServer, checkAudioServer, routeReplyAudio, replyAudioRequests, tapReplyAudio, checkVisualServer, recordVisualSound, tapInReplyVisual, visualSound, replyVisualTrees, pressEscapeInReplyVisual, reachEndOfReplyVisuals, routeReplyVisuals, replyVisualRequests, inspectReplyVisuals, focusInsideReplyVisual, emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkDiagramRenderer, checkPdfServer, checkPdfExportVisuals, checkAudioServer, routeReplyAudio, replyAudioRequests, tapReplyAudio, checkVisualServer, recordVisualSound, tapInReplyVisual, visualSound, replyVisualTrees, pressEscapeInReplyVisual, reachEndOfReplyVisuals, routeReplyVisuals, replyVisualRequests, inspectReplyVisuals, focusInsideReplyVisual, emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

@@ -4,12 +4,12 @@ import { getDocument, OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PDF_LIMITS, pdfConversation, pdfExportDate, pdfFilename, pdfImagePixels } from "../pdf-model.js";
+import { PDF_LIMITS, pdfConversation, pdfExportDate, pdfFilename, pdfImagePixels, type PdfPicture } from "../pdf-model.js";
 import { boundedPng, renderPdf } from "../pdf-renderer.js";
 import { renderPdfWorker } from "../pdf-worker-client.js";
 import type { WebMessage, WebMessagePart } from "../contracts.js";
 import { fakeProcessJob } from "./helpers.js";
-import { isPdfImageOperator, pdfRgbColor } from "./pdf-test-helpers.js";
+import { isPdfImageOperator, pdfRgbColor, stripedPng } from "./pdf-test-helpers.js";
 
 const at = "2025-04-12T10:00:00.000Z";
 const message = (parts: readonly WebMessagePart[], extra: Partial<WebMessage> = {}): WebMessage => ({
@@ -153,8 +153,10 @@ describe("messages-only PDF export", () => {
     expect(extracted).not.toContain(at);
     expect(extracted).toContain("[Attachment: notes.txt]");
     expect(extracted).toContain("[Image not included: Remote image]");
-    expect(extracted.split("garden.png")).toHaveLength(2);
-    expect(extracted.indexOf("garden.png")).toBeLessThan(extracted.indexOf("Basil"));
+    // A placed picture is captioned with its reference's label, not its file name.
+    expect(extracted.split("Garden illustration")).toHaveLength(2);
+    expect(extracted).not.toContain("garden.png");
+    expect(extracted.indexOf("Garden illustration")).toBeLessThan(extracted.indexOf("Basil"));
     const userLabel = firstContent.items.find((item) => "str" in item && item.str === "USER");
     const titleLabel = firstContent.items.find((item) => "str" in item && item.str === "A fictional garden plan");
     expect(userLabel && "fontName" in userLabel ? userLabel.fontName : undefined)
@@ -240,9 +242,10 @@ describe("messages-only PDF export", () => {
       const model = upload ? { ...base, messages: base.messages.map((m) => ({ ...m, attachments: m.attachments.map((a) => a.id === "png" ? { ...a, origin: "upload" as const, key: "message:upload:png" } : a) })) } : base;
       const bytes = await renderPdf(model, [{ key: upload ? "message:upload:png" : "message:reply:png", bytes: png }]);
       const extracted = await pdfText(bytes);
-      expect(extracted.split("inline.png")).toHaveLength(2);
-      expect(extracted.indexOf("Before")).toBeLessThan(extracted.indexOf("inline.png"));
-      expect(extracted.indexOf("inline.png")).toBeLessThan(extracted.indexOf("After"));
+      expect(extracted.split("plant")).toHaveLength(2);
+      expect(extracted).not.toContain("inline.png");
+      expect(extracted.indexOf("Before")).toBeLessThan(extracted.indexOf("plant"));
+      expect(extracted.indexOf("plant")).toBeLessThan(extracted.indexOf("After"));
       expect(extracted.indexOf("After")).toBeLessThan(extracted.indexOf("tail.txt"));
       const task = getDocument({ data: Uint8Array.from(bytes) }); const document = await task.promise;
       try {
@@ -261,12 +264,13 @@ describe("messages-only PDF export", () => {
       { type: "attachment", id: "notes", artifactId: "notes", name: "notes.csv", mediaType: "text/csv", sizeBytes: 1, integrityId: "test" }])]);
     const bytes = await renderPdf(model, [{ key: "message:reply:png", bytes: png }]);
     const extracted = await pdfText(bytes);
-    // The picture prints in place, the file is a named placeholder in place,
+    // The picture prints in place under its label, the file is a named placeholder in place,
     // and neither repeats below the message.
-    expect(extracted.split("inline.png")).toHaveLength(2);
+    expect(extracted.split("Plant photo")).toHaveLength(2);
+    expect(extracted).not.toContain("inline.png");
     expect(extracted.split("[Attachment: notes.csv]")).toHaveLength(2);
-    expect(extracted.indexOf("Before")).toBeLessThan(extracted.indexOf("inline.png"));
-    expect(extracted.indexOf("inline.png")).toBeLessThan(extracted.indexOf("notes.csv"));
+    expect(extracted.indexOf("Before")).toBeLessThan(extracted.indexOf("Plant photo"));
+    expect(extracted.indexOf("Plant photo")).toBeLessThan(extracted.indexOf("notes.csv"));
     expect(extracted.indexOf("notes.csv")).toBeLessThan(extracted.indexOf("After"));
     // An id that is not this message's, and a failure, keep only their titles.
     expect(extracted).toContain("[Image not included: Other]");
@@ -323,5 +327,98 @@ describe("messages-only PDF export", () => {
     const model = pdfConversation("Sample", at, [message([text("> ".repeat(40) + "deep")])]);
     await expect(renderPdf(model)).rejects.toThrow(/limits/u);
     await expect(renderPdfWorker(pdfConversation("Sample", at, []), [], AbortSignal.abort(new Error("cancelled")))).rejects.toThrow("cancelled");
+  });
+});
+
+describe("drawn pages, diagrams and images", () => {
+  const drawnFiles: WebMessagePart[] = [
+    { type: "attachment", id: "chart", artifactId: "chart", name: "visitors.html", mediaType: "text/html", sizeBytes: 64, integrityId: "test" },
+    { type: "attachment", id: "logo", artifactId: "logo", name: "logo.svg", mediaType: "image/svg+xml", sizeBytes: 64, integrityId: "test" },
+    { type: "attachment", id: "photo", artifactId: "photo", name: "patch.webp", mediaType: "image/webp", sizeBytes: 64, integrityId: "test" },
+    { type: "attachment", id: "loose", artifactId: "loose", name: "loose.html", mediaType: "text/html", sizeBytes: 64, integrityId: "test" },
+  ];
+  const diagramSource = "flowchart LR\n  accTitle: Watering plan\n  A[Check soil] --> B[Water]";
+  const answer = `Before the chart.\n\n![Weekly visitors](reply-part:chart)\n\nBetween.\n\n\`\`\`mermaid\n${diagramSource}\n\`\`\`\n\nThe logo ![Garden logo](reply-part:logo) inline.\n\nAfter everything.`;
+  const model = pdfConversation("Drawn", at, [message([text(answer), ...drawnFiles])]);
+  const slice = (width: number, height: number) => ({ bytes: stripedPng(width * 2, height * 2, () => false), height });
+  /** Drawn images, with their top edge from the page's top (PDFKit draws in top-down space). */
+  const images = async (bytes: Uint8Array): Promise<Array<{ page: number; width: number; height: number; top: number }>> => {
+    const task = getDocument({ data: Uint8Array.from(bytes) }); const document = await task.promise;
+    const found: Array<{ page: number; width: number; height: number; top: number }> = [];
+    try {
+      for (let number = 1; number <= document.numPages; number++) {
+        const page = await document.getPage(number); const operators = await page.getOperatorList();
+        operators.fnArray.forEach((op: number, index: number) => {
+          if (!isPdfImageOperator(op)) return;
+          const matrix = operators.argsArray[operators.fnArray.slice(0, index).lastIndexOf(OPS.transform)] as number[];
+          found.push({ page: number, width: Math.abs(matrix[0]!), height: Math.abs(matrix[3]!), top: matrix[5]! - Math.abs(matrix[3]!) });
+        });
+      }
+    } finally { await task.destroy(); }
+    return found;
+  };
+
+  it("places each where the answer puts it, captioned with its title, and draws gathered images after the text", async () => {
+    const pictures: PdfPicture[] = [
+      { key: "message:reply:chart", kind: "page", width: 640, height: 200, slices: [slice(640, 200)] },
+      { key: "0:diagram:0", kind: "diagram", width: 320, height: 120, slices: [slice(320, 120)] },
+      { key: "message:reply:logo", kind: "image", width: 200, height: 80, slices: [slice(200, 80)] },
+      { key: "message:reply:photo", kind: "image", width: 300, height: 120, slices: [slice(300, 120)] },
+    ];
+    const bytes = await renderPdfWorker(model, [], new AbortController().signal, undefined, pictures);
+    const extracted = await pdfText(bytes);
+    const order = ["Before the chart.", "Weekly visitors", "Between.", "Watering plan", "The logo", "Garden logo", "inline.", "After everything.", "patch.webp", "[Attachment: loose.html]"];
+    for (let index = 1; index < order.length; index++) expect(extracted.indexOf(order[index - 1]!)).toBeLessThan(extracted.indexOf(order[index]!));
+    // A drawn diagram replaces its source; a page's caption is its label, not its file name.
+    expect(extracted).not.toMatch(/Check\s+soil/u);
+    expect(extracted).not.toContain("visitors.html");
+    const drawn = await images(bytes);
+    expect(drawn).toHaveLength(4);
+    // A page and a diagram take the 640 CSS px column as the text width; images are sized like PNGs.
+    const columnScale = (595.28 - 96) / 640;
+    expect(drawn[0]!.width).toBeCloseTo(640 * columnScale, 1); expect(drawn[0]!.height).toBeCloseTo(200 * columnScale, 1);
+    expect(drawn[1]!.width).toBeCloseTo(320 * columnScale, 1);
+    expect(drawn[2]!.width).toBeCloseTo(200, 1); expect(drawn[3]!.height).toBeCloseTo(120, 1);
+  });
+
+  it("keeps a diagram it could not draw as its code, and names each page or image it could not draw", async () => {
+    const reasons = ["no-browser", "timeout", "failed", "limit", "unavailable"] as const;
+    for (const failure of reasons) {
+      const extracted = await pdfText(await renderPdf(model, [], [
+        { key: "message:reply:chart", kind: "page", failure },
+        { key: "0:diagram:0", kind: "diagram", failure },
+        { key: "message:reply:logo", kind: "image", failure },
+      ]));
+      expect(extracted).toMatch(/Check\s+soil/u);
+      expect(extracted).toContain({
+        "no-browser": "[Page not drawn: Weekly visitors — drawing it needs Chrome, Chromium or Edge on the console's computer]",
+        timeout: "[Page not drawn: Weekly visitors — it took too long to draw]",
+        failed: "[Page not drawn: Weekly visitors — it could not be drawn]",
+        limit: "[Page not drawn: Weekly visitors — the export's limit for drawn pictures was reached]",
+        unavailable: "[Page unavailable: Weekly visitors]",
+      }[failure]);
+      expect(extracted).toContain(failure === "unavailable" ? "[Image unavailable: Garden logo]" : "[Image not drawn: Garden logo");
+    }
+    // A corrupt drawing is named too, never drawn half.
+    const corrupt = await pdfText(await renderPdf(model, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 10, slices: [{ bytes: Buffer.from("not a png"), height: 10 }] }]));
+    expect(corrupt).toContain("[Page not drawn: Weekly visitors — it could not be drawn]");
+  });
+
+  it("continues a tall page on the next PDF pages at full width, never shrunk, and says where it stops", async () => {
+    const tall = pdfConversation("Tall", at, [message([text("Intro line.\n\n![Every bed](reply-part:chart)\n\nAfter the page."), drawnFiles[0]!])]);
+    const heights = [950, 950, 940, 900, 260];
+    const bytes = await renderPdf(tall, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 4_000, cut: true,
+      slices: heights.map((height) => slice(640, height)) }]);
+    const drawn = await images(bytes);
+    const columnScale = (595.28 - 96) / 640;
+    expect(drawn.map((image) => Math.round(image.height))).toEqual(heights.map((height) => Math.round(height * columnScale)));
+    expect(drawn.every((image) => Math.abs(image.width - 640 * columnScale) < 0.01)).toBe(true);
+    // Each full slice starts its own page, at the top margin.
+    expect(new Set(drawn.slice(0, 4).map((image) => image.page)).size).toBe(4);
+    expect(drawn.slice(1).every((image) => Math.abs(image.top - 48) < 0.01)).toBe(true);
+    const extracted = await pdfText(bytes);
+    expect(extracted).toContain("Shown to 4,000 px, as the console shows it; the rest of this page is not in the PDF.");
+    expect(extracted.indexOf("the rest of this page")).toBeLessThan(extracted.indexOf("Every bed"));
+    expect(extracted.indexOf("Every bed")).toBeLessThan(extracted.indexOf("After the page."));
   });
 });

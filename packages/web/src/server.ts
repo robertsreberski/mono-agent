@@ -1453,7 +1453,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       res.setHeader("Cache-Control", "private, no-store, max-age=0, no-transform");
       const controller = new AbortController();
       res.once("close", () => { if (!res.writableEnded) controller.abort(new Error("PDF download disconnected.")); });
-      void trackOperation(service.exportPdf(pathParam(req.params.id), controller.signal).then(({ bytes, filename }) => {
+      void trackOperation(service.exportPdf(pathParam(req.params.id), controller.signal,
+        { theme: consoleIdentity().theme, staticDir }).then(({ bytes, filename }) => {
         if (controller.signal.aborted) return;
         res.setHeader("Content-Type", "application/pdf");
         res.setHeader("Content-Disposition", contentDisposition(filename, "attachment"));

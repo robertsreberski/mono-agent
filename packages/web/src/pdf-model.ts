@@ -1,3 +1,7 @@
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkGfm from "remark-gfm";
+import { parseReplyReference } from "@mono-agent/contracts/reply-references";
 import type { WebMessage } from "./contracts.js";
 import { WebConsoleError } from "./errors.js";
 
@@ -6,7 +10,15 @@ export const PDF_LIMITS = Object.freeze({ rows: 2_000, sourceBytes: 32 * 1024 * 
   imageBytes: 5 * 1024 * 1024, totalImageBytes: 20 * 1024 * 1024,
   imagePixels: 4_000_000, totalImagePixels: 16_000_000,
   outputBytes: 32 * 1024 * 1024, pages: 500, timeoutMs: 30_000,
-  nodes: 100_000, depth: 32, columns: 20, tableRows: 1_000 });
+  nodes: 100_000, depth: 32, columns: 20, tableRows: 1_000,
+  // Pictures drawn in a browser (HTML pages, Mermaid diagrams, SVG, WebP, GIF).
+  // Their PNGs share `totalImageBytes` with PNG/JPEG files. An export with
+  // something to draw gets `drawTimeoutMs` more than `timeoutMs`.
+  drawn: 20, drawnPixels: 96_000_000, drawTimeoutMs: 60_000, drawItemMs: 10_000, drawLaunchMs: 10_000,
+  // CSS px, drawn at 2 device px each: the column a page is laid out in, the
+  // console's own height guard for a page, its tallest diagram, and the box an
+  // image is fitted into before it is drawn.
+  drawWidth: 640, pageHeight: 4_000, diagramHeight: 560, imageHeight: 1_500 });
 
 export function pdfTooLarge(): WebConsoleError {
   return new WebConsoleError("pdf_too_large", "This conversation exceeds the PDF export limits. Export a shorter conversation.", 413);
@@ -35,6 +47,119 @@ export interface PdfConversation {
   readonly replyInProgress: boolean;
 }
 export interface PdfImage { readonly key: string; readonly bytes: Uint8Array }
+
+/** What a browser draws: an HTML page, a Mermaid diagram, or an SVG, WebP or GIF image. */
+export type PdfDrawKind = "page" | "diagram" | "image";
+export type PdfDrawFailure = "no-browser" | "failed" | "timeout" | "limit" | "unavailable";
+/** One PNG of a drawing, at most one PDF page tall; `height` in CSS px. */
+export interface PdfPictureSlice { readonly bytes: Uint8Array; readonly height: number }
+/**
+ * A drawing as PNG slices, top to bottom, with its size in CSS px; or why
+ * there is none. `cut` marks a page taller than `PDF_LIMITS.pageHeight`.
+ */
+export type PdfPicture =
+  | { readonly key: string; readonly kind: PdfDrawKind; readonly width: number; readonly height: number;
+    readonly slices: readonly PdfPictureSlice[]; readonly cut?: boolean }
+  | { readonly key: string; readonly kind: PdfDrawKind; readonly failure: PdfDrawFailure };
+/** One thing to draw. Attachments carry their file; diagrams their Mermaid source. */
+export type PdfDrawItem =
+  | { readonly key: string; readonly kind: "page" | "image"; readonly attachment: PdfAttachment }
+  | { readonly key: string; readonly kind: "diagram"; readonly code: string };
+
+/** HTML is a page; SVG, WebP and GIF are images a browser decodes. PNG and JPEG are embedded as they are. */
+export function pdfDrawKind(mediaType: string): "page" | "image" | undefined {
+  const type = mediaType.split(";", 1)[0]!.trim().toLowerCase();
+  return type === "text/html" ? "page" : ["image/svg+xml", "image/webp", "image/gif"].includes(type) ? "image" : undefined;
+}
+
+/** The key of a message's `ordinal`-th Mermaid block, in document order. */
+export const pdfDiagramKey = (messageIndex: number, ordinal: number): string => `${messageIndex}:diagram:${ordinal}`;
+
+export interface MdNode {
+  readonly type: string;
+  readonly value?: string | undefined;
+  readonly url?: string | undefined;
+  readonly identifier?: string | undefined;
+  readonly alt?: string | null | undefined;
+  readonly lang?: string | null | undefined;
+  readonly depth?: number | undefined;
+  readonly ordered?: boolean | null | undefined;
+  readonly start?: number | null | undefined;
+  readonly checked?: boolean | null | undefined;
+  readonly children?: readonly MdNode[] | undefined;
+}
+const markdown = unified().use(remarkParse).use(remarkGfm);
+/** The one Markdown reading the export uses, when it plans drawings and when it lays out text. */
+export const parsePdfMarkdown = (text: string): MdNode => markdown.parse(text) as MdNode;
+
+/** A fenced block the console draws as a diagram. */
+export const isMermaid = (node: MdNode): boolean => node.type === "code" && node.lang === "mermaid";
+
+/**
+ * The file an image destination names, if it is one of THIS message's own:
+ * an in-place `reply-part:` reference to a reply file, or a known
+ * message-bound console route. Never a URL authority, local path, data URL or
+ * arbitrary upload id.
+ */
+export function pdfOwnedAttachment(message: PdfMessage, url: string | undefined): PdfAttachment | undefined {
+  const reference = url === undefined ? undefined : parseReplyReference(url);
+  if (reference !== undefined) {
+    return reference.kind === "part"
+      ? message.attachments.find((a) => a.origin === "reply" && a.id === reference.partId)
+      : undefined;
+  }
+  if (!url?.startsWith("/api/v1/")) return undefined;
+  return message.attachments.find((a) => {
+    if (a.origin === "upload") return url.split("?", 1)[0] === `/api/v1/uploads/${encodeURIComponent(a.id)}/content`;
+    const match = /^\/api\/v1\/threads\/([^/]+)\/messages\/([^/]+)\/reply-attachments\/([^/?]+)\/content(?:\?|$)/u.exec(url);
+    try { return match !== null && decodeURIComponent(match[1]!) === a.threadId
+      && decodeURIComponent(match[2]!) === a.messageId && decodeURIComponent(match[3]!) === a.id; } catch { return false; }
+  });
+}
+
+/**
+ * What the export asks a browser to draw, in document order: every Mermaid
+ * block, every HTML page, SVG, WebP or GIF the text places, then the SVG, WebP
+ * and GIF images gathered below a message. An HTML file gathered below stays a
+ * named file, as the console shows it. The renderer reads the same tree the
+ * same way, so keys match.
+ */
+export function pdfDrawPlan(conversation: PdfConversation): PdfDrawItem[] {
+  const items: PdfDrawItem[] = [];
+  const seen = new Set<string>();
+  conversation.messages.forEach((message, index) => {
+    const drawable = message.attachments.filter((a) => pdfDrawKind(a.mediaType) !== undefined);
+    if (drawable.length > 0 || /mermaid/u.test(message.text)) {
+      const tree = parsePdfMarkdown(message.text);
+      const definitions = new Map<string, string>();
+      const define = (node: MdNode): void => {
+        if (node.type === "definition" && node.identifier && node.url) definitions.set(node.identifier.toLowerCase(), node.url);
+        node.children?.forEach(define);
+      };
+      define(tree);
+      let ordinal = 0;
+      const visit = (node: MdNode): void => {
+        if (isMermaid(node)) {
+          items.push({ key: pdfDiagramKey(index, ordinal++), kind: "diagram", code: node.value ?? "" });
+          return;
+        }
+        if (node.type === "image" || node.type === "imageReference") {
+          const a = pdfOwnedAttachment(message, node.url ?? definitions.get(node.identifier?.toLowerCase() ?? ""));
+          const kind = a === undefined ? undefined : pdfDrawKind(a.mediaType);
+          if (a !== undefined && kind !== undefined && !seen.has(a.key)) { seen.add(a.key); items.push({ key: a.key, kind, attachment: a }); }
+          return;
+        }
+        node.children?.forEach(visit);
+      };
+      visit(tree);
+    }
+    for (const a of drawable) {
+      if (seen.has(a.key) || pdfDrawKind(a.mediaType) !== "image") continue;
+      seen.add(a.key); items.push({ key: a.key, kind: "image", attachment: a });
+    }
+  });
+  return items;
+}
 
 /** No raw parts, activity metadata, URLs or tool payloads can cross this boundary. */
 export function pdfConversation(title: string, exportedAt: string, messages: readonly WebMessage[]): PdfConversation {

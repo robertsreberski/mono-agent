@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { statSync } from "node:fs";
-import { PDF_LIMITS, pdfTooLarge, type PdfConversation, type PdfImage } from "./pdf-model.js";
+import { PDF_LIMITS, pdfTooLarge, type PdfConversation, type PdfImage, type PdfPicture } from "./pdf-model.js";
 import { WebConsoleError } from "./errors.js";
 
 export async function renderPdfWorker(
@@ -8,18 +8,19 @@ export async function renderPdfWorker(
   images: readonly PdfImage[],
   signal: AbortSignal,
   logger?: { error?(message: string, metadata?: Readonly<Record<string, unknown>>): void },
+  pictures: readonly PdfPicture[] = [],
 ): Promise<Buffer> {
   signal.throwIfAborted();
   const url = import.meta.url.endsWith(".ts") ? new URL("../dist/pdf-render-worker.js", import.meta.url)
     : new URL("./pdf-render-worker.js", import.meta.url);
   if (import.meta.url.endsWith(".ts")) {
-    for (const name of ["pdf-render-worker", "pdf-renderer", "pdf-model"]) {
+    for (const name of ["pdf-render-worker", "pdf-renderer", "pdf-model", "diagram-title"]) {
       if (statSync(new URL(`./${name}.ts`, import.meta.url)).mtimeMs > statSync(new URL(`../dist/${name}.js`, import.meta.url)).mtimeMs) {
         throw new Error("Build @mono-agent/web before testing its PDF worker.");
       }
     }
   }
-  const worker = new Worker(url, { workerData: { conversation, images },
+  const worker = new Worker(url, { workerData: { conversation, images, pictures },
     resourceLimits: { maxOldGenerationSizeMb: 192, stackSizeMb: 4 }, execArgv: [] });
   // Diagnostics must never prevent settlement or worker termination.
   const log = (message: string, metadata: Readonly<Record<string, unknown>>): void => {

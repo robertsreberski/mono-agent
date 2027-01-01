@@ -460,22 +460,52 @@ messages retain their attachment names.
 
 Markdown headings, lists, emphasis, code, tables and safe links are supported.
 Grid table cells are plain text; inline formatting and clickable links are not
-preserved there.
-HTML, interactive apps, diagrams and math are not rendered. PNG/JPEG attachments
-use natural size (downscaled to fit), with a small muted filename caption. Owned
-Markdown images render at their authored position, without a duplicate at the
-message's end; remaining attachments follow the text. Image-bearing tables flow
-in row/column order with column labels. Remote, unowned and data-URL images remain
-short placeholders and are never fetched. Only already-owned uploads or message-bound agent
-artifacts can be read; remote image URLs and local paths are never fetched.
-Unsupported, expired, offline, corrupt or over-budget files get named placeholders.
+preserved there. Interactive apps and math are not rendered. PNG/JPEG attachments
+use natural size (downscaled to fit). Owned Markdown images render at their
+authored position, without a duplicate at the message's end; remaining
+attachments follow the text. Image-bearing tables flow in row/column order with
+column labels. Remote, unowned and data-URL images remain short placeholders and
+are never fetched. Only already-owned uploads or message-bound agent artifacts
+can be read, the console's stored copy first, so pictures export while the agent
+is stopped; remote image URLs and local paths are never fetched. Unsupported,
+expired, offline, corrupt or over-budget files get named placeholders.
+
+HTML pages, Mermaid diagrams, SVG, WebP and GIF are drawn where the answer places
+them, as the console first shows them in its light scheme and its theme: a page
+640 CSS px wide, following its reported height up to the console's 4,000 px
+guard; a diagram in the console's renderer and colours, up to 560 px tall; an
+image at its own size. Each picture has a small muted caption: the reference's
+label, or the file name when there is none (a diagram's own title). SVG, WebP and
+GIF gathered below an answer follow its text as pictures; an HTML page gathered
+there stays a named file, as in the console. PDFs, audio and other files stay
+names. A page taller than a PDF page continues on the next ones at full width,
+broken on a quiet row where one exists; past 4,000 px the PDF says the rest is
+not included. Text stays selectable; the pictures are images.
+
+The drawing uses a browser already installed on the console's computer (Google
+Chrome, Chromium or Microsoft Edge, in the usual macOS and Linux places); nothing
+is downloaded and there is no setting. It starts headless, without a window or
+Dock icon, only for an export with something to draw, in a fresh temporary
+profile with Chrome's own sandbox on, and is killed with every helper process
+and its profile removed when the drawing ends, fails, times out, the download is
+cancelled or the service stops. Every request it makes is answered by the
+console itself: the page with the `/visual` route's exact document and headers,
+and the console's own built assets; DNS, proxied connections and WebRTC are
+refused. Each item has 10 seconds; a page that does not finish in time, or one
+that cannot be drawn, is a named line (for example `[Page not drawn: Weekly
+visitors — it took too long to draw]`) and the export still succeeds. Without a
+browser each page or image is named the same way and each diagram stays its
+code.
 
 Exports are bounded: 2,000 stored rows / 32 MiB source JSON, 2 MiB message text /
 200,000 characters each for a message's text and its quote (separate limits),
 100,000 Markdown nodes / 32 nesting levels,
 20 table columns / 1,000 rows, 500 PDF pages / 32 MiB output, and a 30-second
-deadline. Only one export runs at a time (retry if busy). Images are limited to
-20 attempts, 5 MiB each / 20 MiB total, 4 megapixels each / 16 megapixels total.
+deadline, with 60 seconds more when there is something to draw. Only one export
+runs at a time (retry if busy). Images are limited to 20 attempts, 5 MiB each /
+20 MiB total, 4 megapixels each / 16 megapixels total. At most 20 pages,
+diagrams and images are drawn, from files of 5 MiB or less; their PNGs share
+the 20 MiB image budget and are limited to 96 megapixels together.
 Oversized conversations fail explicitly rather than exporting a truncated tail.
 No export is stored on the service; the generated download remains in browser
 memory until dismissed or navigation. No configuration is needed. The existing
@@ -2315,7 +2345,11 @@ browser, never model names or raw responses. No custom URLs or redirects.
 `pdf-model.ts` is the messages-only allowlist and resource policy;
 `service.ts#exportPdf` owns media admission and attachment membership;
 `pdf-worker-client.ts` / `pdf-render-worker.ts` isolate deadline-limited layout;
-`pdf-renderer.ts` maps Markdown to PDFKit. The HTTP route and headers stay in
+`pdf-renderer.ts` maps Markdown to PDFKit. `pdf-visuals.ts` draws HTML pages,
+Mermaid diagrams, SVG, WebP and GIF to PNG slices in a headless browser that
+`pdf-browser.ts` finds, starts over `--remote-debugging-pipe` and kills; the
+drawing page itself is `webapp/src/pdf-export-page.ts`, built with the console
+under `webapp/dist/assets/diagram/`. The HTTP route and headers stay in
 `server.ts`. Browser binary download lives in `webapp/src/api.ts`, with the shared
 menu in `Chat.tsx` and persistent feedback in `PdfExport.tsx`.
 
@@ -3109,8 +3143,12 @@ pnpm --filter @mono-agent/web run smoke:console-time
 
 The smoke checks a real PDF response, download headers, 110 durable messages and
 independently extracted Polish/German text. PDF renderer/filter and route tests
-live in `src/__tests__/pdf-export.test.ts` and `pdf-route.test.ts`; Chat's unit and
-browser suites cover the menu, progress, errors and the iOS fresh-gesture fallback.
+live in `src/__tests__/pdf-export.test.ts` and `pdf-route.test.ts`, the browser's
+choice, start and kill in `pdf-browser.test.ts`, drawing and tall pages in
+`pdf-visuals.test.ts`; Chat's unit and browser suites cover the menu, progress,
+errors and the iOS fresh-gesture fallback. One real export with the installed
+Chrome, Chromium or Edge drawing a page, a diagram, an SVG and a WebP runs with
+`VITE_DIAGRAM_SERVER=1 pnpm --dir webapp run test:browser src/PdfExportVisuals.browser.test.tsx`.
 Set `PDF_EXPORT_ARTIFACTS=<ignored absolute directory>` for the backend PDF tests
 and `VITE_PDF_EXPORT_SHOTS=<ignored absolute directory>` for Chat browser tests to
 save fictional PDFs/page renders and desktop/mobile feedback screenshots.
