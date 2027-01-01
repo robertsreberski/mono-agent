@@ -149,6 +149,17 @@ html { padding: 4px; overflow-y: hidden; }
  * Messages go to `parent` only; the console matches them to a frame by
  * `event.source`. It reads its own preamble back from the document, so a
  * nested page gets exactly what this one got.
+ *
+ * Sound: iOS mutes Web Audio in silent mode but not media elements. Where
+ * `navigator.audioSession` exists (Safari), a page that constructs or resumes
+ * an `AudioContext` (or `webkitAudioContext`) during a tap first starts a
+ * silent looping `<audio>`, which makes its Web Audio audible in silent mode.
+ * A later tap starts it again if the system paused it while a context runs;
+ * it pauses once none of the page's contexts runs. A page without Web Audio
+ * never touches the phone's audio. The constructor is wrapped in a `Proxy`, so
+ * `instanceof`, subclasses, options and errors behave as before, and
+ * `OfflineAudioContext` is left alone. The audio session type is not set: in
+ * the frame WebKit ties it to the microphone permission.
  */
 export const VISUAL_FRAME_JS = `(() => {
   // Once per document, however many copies of this script a page ends up with.
@@ -277,6 +288,120 @@ export const VISUAL_FRAME_JS = `(() => {
     if (event.key !== "Escape") return;
     setTimeout(() => { if (!event.defaultPrevented) send({ type: "escape" }); }, 0);
   });
+  // Sound in an iPhone's silent mode. iOS mutes Web Audio there but not a
+  // media element, and a silent looping element started in the same tap, just
+  // before the page's AudioContext, carries its sound along. Only Safari (the
+  // one with navigator.audioSession), only a page that makes sound, and only
+  // while one of its contexts runs. The page sees the constructor it had.
+  (() => {
+    try {
+      const Media = window.HTMLMediaElement;
+      if (!navigator.audioSession || typeof Media !== "function") return;
+      const play = Media.prototype.play;
+      const pause = Media.prototype.pause;
+      const paused = Object.getOwnPropertyDescriptor(Media.prototype, "paused").get;
+      const listen = EventTarget.prototype.addEventListener;
+      const makeAudio = window.Audio;
+      // Each context the page made, with how to read its state.
+      const contexts = new Map();
+      let quiet = null;
+      let check = 0;
+      let watching = false;
+      const tapping = () => !navigator.userActivation || navigator.userActivation.isActive;
+      const silence = () => {
+        // One second of 8-bit, 8 kHz silence as a WAV.
+        const head = "RIFF\\x64\\x1f\\x00\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x40\\x1f\\x00\\x00\\x40\\x1f\\x00\\x00\\x01\\x00\\x08\\x00data\\x40\\x1f\\x00\\x00";
+        return "data:audio/wav;base64," + btoa(head + "\\x80".repeat(8000));
+      };
+      const anyRunning = () => {
+        for (const [context, state] of contexts) if (state(context) === "running") return true;
+        return false;
+      };
+      const settle = () => {
+        try { if (quiet !== null && !paused.call(quiet) && !anyRunning()) pause.call(quiet); } catch {}
+      };
+      const start = () => {
+        try {
+          if (!tapping()) return;
+          if (quiet === null) {
+            quiet = new makeAudio(silence());
+            quiet.loop = true;
+          }
+          if (paused.call(quiet)) {
+            const started = play.call(quiet);
+            if (started) started.catch(() => {});
+          }
+          clearTimeout(check);
+          // A context that never started leaves nothing running.
+          check = setTimeout(settle, 2000);
+        } catch {}
+      };
+      // A later tap brings it back if the system paused it while a context runs.
+      const again = () => {
+        try { if ((quiet === null || paused.call(quiet)) && anyRunning()) start(); } catch {}
+      };
+      const wrap = (Original) => {
+        let proto = Original.prototype;
+        let getter;
+        while (proto && !getter) {
+          const found = Object.getOwnPropertyDescriptor(proto, "state");
+          getter = found && found.get;
+          proto = Object.getPrototypeOf(proto);
+        }
+        if (!getter) return Original;
+        const state = (context) => getter.call(context);
+        const track = (context) => {
+          try {
+            if (contexts.has(context) || !Object.prototype.isPrototypeOf.call(Original.prototype, context)) return;
+            state(context);
+            contexts.set(context, state);
+            listen.call(context, "statechange", () => {
+              try { if (state(context) === "closed") contexts.delete(context); } catch {}
+              settle();
+            });
+            if (!watching) {
+              watching = true;
+              for (const type of ["pointerup", "touchend", "click", "keydown"]) addEventListener(type, again, true);
+            }
+          } catch {}
+        };
+        const Sound = new Proxy(Original, {
+          construct(target, args, newTarget) {
+            start();
+            let context;
+            try {
+              context = Reflect.construct(target, args, newTarget);
+            } catch (error) {
+              settle();
+              throw error;
+            }
+            track(context);
+            return context;
+          },
+        });
+        const resume = Original.prototype.resume;
+        if (typeof resume === "function") {
+          Original.prototype.resume = new Proxy(resume, {
+            apply(target, context, args) {
+              start();
+              track(context);
+              return Reflect.apply(target, context, args);
+            },
+          });
+        }
+        const own = Object.getOwnPropertyDescriptor(Original.prototype, "constructor");
+        if (own && "value" in own) Object.defineProperty(Original.prototype, "constructor", Object.assign({}, own, { value: Sound }));
+        return Sound;
+      };
+      const done = new Map();
+      for (const name of ["AudioContext", "webkitAudioContext"]) {
+        const own = Object.getOwnPropertyDescriptor(window, name);
+        if (!own || !("value" in own) || typeof own.value !== "function") continue;
+        if (!done.has(own.value)) done.set(own.value, wrap(own.value));
+        Object.defineProperty(window, name, Object.assign({}, own, { value: done.get(own.value) }));
+      }
+    } catch {}
+  })();
   addEventListener("DOMContentLoaded", () => {
     for (const svg of document.querySelectorAll("svg:not([role])")) svg.setAttribute("role", "img");
     new ResizeObserver(check).observe(root);

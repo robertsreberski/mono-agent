@@ -2346,6 +2346,15 @@ place stays a file row below the answer.
   `srcdoc` page gets the same colours and a height that fits its content. A
   `<pre class="mermaid">` block in the page is drawn by the console and
   returned as a picture.
+- **Sound.** Sound starts after a tap, as on any web page. On an
+  iPhone in silent mode Safari mutes Web Audio but not media, so when a page
+  creates or resumes an `AudioContext` during a tap, the console's script first
+  starts a silent looping `<audio>` in the same tap and the page's sound plays
+  even in silent mode. This happens only in Safari and only for a page that uses
+  Web Audio; a later tap starts it again if the system paused it while the page
+  still plays. It stops once none of the page's audio contexts is running. A
+  page that leaves its context running keeps it, and other music on the phone
+  may stay paused until the page closes its context or is unloaded.
 - **Expand** opens a second copy of the page in a dialog that scrolls; Escape
   (also from inside the page, unless the page uses it), the backdrop or Close
   closes it. In that wider sheet the kit's charts and bars take the full width

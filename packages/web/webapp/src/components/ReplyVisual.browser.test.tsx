@@ -89,6 +89,15 @@ declare module "@vitest/browser/context" {
       readonly readyControlled: boolean;
       readonly violations: readonly string[];
     }>;
+    recordVisualSound(): Promise<void>;
+    tapInReplyVisual(id: string, name: string): Promise<void>;
+    visualSound(id: string, nth?: number): Promise<{
+      readonly log: readonly string[];
+      readonly paused: readonly boolean[];
+      readonly audioSession: boolean;
+      readonly nativeResume: boolean;
+      readonly out: string;
+    }>;
     focusInsideReplyVisual(): Promise<{ readonly tag: string; readonly left: number; readonly right: number; readonly top: number; readonly padding: string }>;
   }
 }
@@ -1025,4 +1034,67 @@ describe("closing review", () => {
     const opened = reports.find((report) => report.url.includes(idFor(1)))!;
     expect(opened.overflowX).toBe(0);
   }, 30_000);
+});
+
+describe("sound", () => {
+  // A bell as agents write them: a subclass, options, a quiet oscillator.
+  const BELL = [
+    "<button type=\"button\" id=\"ring\">Ring</button> <button type=\"button\" id=\"stop\">Stop</button>",
+    "<p id=\"out\"></p>",
+    "<script>",
+    "class Bell extends AudioContext {}",
+    "let context = null;",
+    "document.getElementById(\"ring\").onclick = () => {",
+    "  context = new Bell({ latencyHint: \"interactive\" });",
+    "  const tone = context.createOscillator(); const gain = context.createGain();",
+    "  gain.gain.value = 0.001; tone.connect(gain).connect(context.destination); tone.start(); tone.stop(context.currentTime + 0.2);",
+    "  const bell = context;",
+    "  bell.resume().then(() => { out.textContent = [bell instanceof Bell, bell instanceof AudioContext, bell.constructor === Bell, bell.state].join(\",\"); });",
+    "};",
+    "document.getElementById(\"stop\").onclick = () => { const bell = context; bell.close().then(() => { out.textContent = bell.state; }); };",
+    "</script>",
+  ].join("\n");
+  const COUNTER = "<button type=\"button\">Count</button><p id=\"out\"></p><script>document.querySelector(\"button\").onclick = () => { out.textContent = \"Counted\"; };</script>";
+  const QUIET = "play data:audio/wav;base64 loop in a tap";
+
+  it("starts a silent element in the tap that starts a page's sound, and only where Safari's audio session is", async () => {
+    await commands.recordVisualSound();
+    const parts = [visualPart("sound-bell", BELL), visualPart("sound-counter", COUNTER), visualPart("plain-bell", BELL)];
+    await commands.routeReplyVisuals({ pages: { "sound-bell": BELL, "sound-counter": COUNTER, "plain-bell": BELL } });
+    show(reply(parts.map((part, index) => `![${["Bell", "Counter", "Plain bell"][index]}](reply-part:${part.id})`).join("\n\n"), parts));
+    await waitForReady(3);
+    expect((await commands.visualSound("sound-bell")).audioSession).toBe(true);
+    expect((await commands.visualSound("sound-bell")).log).toEqual([]);
+
+    await commands.tapInReplyVisual("sound-bell", "Ring");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).out).toBe("true,true,true,running"), { timeout: 5_000 });
+    let bell = await commands.visualSound("sound-bell");
+    // The proven order: the silent element plays, then the context is made.
+    expect(bell.log.slice(0, 2)).toEqual([QUIET, "construct"]);
+    expect(bell.paused).toEqual([false]);
+    // No context running: it pauses. The next ring starts the same element again.
+    await commands.tapInReplyVisual("sound-bell", "Stop");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]));
+    await commands.tapInReplyVisual("sound-bell", "Ring");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([false]));
+    bell = await commands.visualSound("sound-bell");
+    expect(bell.log.filter((entry) => entry === QUIET)).toHaveLength(2);
+    await commands.tapInReplyVisual("sound-bell", "Stop");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]));
+
+    // A page without Web Audio never touches the phone's audio.
+    await commands.tapInReplyVisual("sound-counter", "Count");
+    await waitFor(async () => expect((await commands.visualSound("sound-counter")).out).toBe("Counted"));
+    expect((await commands.visualSound("sound-counter")).log).toEqual([]);
+
+    // Without an audio session (Chromium, Firefox) the page's AudioContext is the browser's own.
+    const plain = await commands.visualSound("plain-bell");
+    console.info(`Native audio session in ${server.browser}: ${plain.audioSession}`);
+    if (!plain.audioSession) {
+      expect(plain.nativeResume).toBe(true);
+      await commands.tapInReplyVisual("plain-bell", "Ring");
+      await waitFor(async () => expect((await commands.visualSound("plain-bell")).out).toBe("true,true,true,running"), { timeout: 5_000 });
+      expect((await commands.visualSound("plain-bell")).log).toEqual(["construct"]);
+    }
+  });
 });
