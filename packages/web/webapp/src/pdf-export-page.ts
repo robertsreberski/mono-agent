@@ -85,6 +85,8 @@ async function page(url: string, settleMs: number, quietMs: number): Promise<Box
   view.setAttribute("sandbox", "allow-scripts");
   view.referrerPolicy = "no-referrer";
   view.title = "Page";
+  // `PAPER_FRAME_NAME` in reply-visual-kit.ts: every height is reported at once, nested pages' too.
+  view.name = "mono-visual-paper";
   view.style.cssText = `display:block;width:${WIDTH}px;height:${PAGE_START_HEIGHT}px;border:0;background:transparent`;
   let reported = 0;
   let changed = 0;
@@ -93,8 +95,7 @@ async function page(url: string, settleMs: number, quietMs: number): Promise<Box
     if (event.source === null || event.source !== view.contentWindow) return;
     const data = event.data as { source?: unknown; type?: unknown; height?: unknown; id?: unknown; code?: unknown } | null;
     if (data === null || typeof data !== "object" || data.source !== "mono-visual") return;
-    // "held": a growth the console would put off. Here the page is bounded and photographed soon.
-    if (data.type === "size" || data.type === "held") {
+    if (data.type === "size") {
       // Past the limit the page scrolls inside its frame, as in the console past its guard.
       reported = Math.max(0, Math.ceil(Number(data.height) || 0));
       view.style.height = `${Math.min(PAGE_MAX_HEIGHT, reported)}px`;

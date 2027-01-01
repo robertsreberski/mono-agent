@@ -129,6 +129,9 @@ html { padding: 4px; overflow-y: hidden; }
 :where(body) { margin: 0; }
 :where(iframe[data-mono-visual]) { display: block; width: 100%; border: 0; }`;
 
+/** The name of the frame the PDF export draws a page in; `pdf-export-page.ts` sets the same one. */
+export const PAPER_FRAME_NAME = "mono-visual-paper";
+
 /**
  * The host script, a helper rather than a guard. It reports the page's height
  * and readiness to the console, says "alive" 1.5 seconds after load, gives
@@ -150,8 +153,8 @@ html { padding: 4px; overflow-y: hidden; }
  * long gets its height, and one that feeds on its frame soon all but stops. A
  * page that goes on growing while its frame holds still grows by itself (rows
  * arriving, an animation) and is followed at once again; a tap or a key brings
- * it up to date. A growth put off is announced as "held", for the PDF export,
- * which has its own limits and takes it straight away.
+ * it up to date. In the PDF export's frame, named `PAPER_FRAME_NAME`, and the
+ * frames nested in it, nothing is put off: the export has its own limits.
  *
  * Until the first height has settled, and while a reported growth waits for
  * the frame to follow, the page does not scroll, so no scrollbar flashes and
@@ -195,9 +198,12 @@ export const VISUAL_FRAME_JS = `(() => {
     return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
   };
   let settled = false;
+  const paper = window.name === "${PAPER_FRAME_NAME}";
   let steps = 30;
   let taken = 0;
+  let allowed = 3;
   let moved = false;
+  let movedAt = 0;
   let heldSince = 0;
   let held = 0;
   let quiet = 0;
@@ -221,12 +227,16 @@ export const VISUAL_FRAME_JS = `(() => {
     if (heldSince > 0) {
       if (now - heldSince <= 1000) return true;
       // Still growing, and the frame has not moved: the page grows by itself.
+      // Believed three times, so a slow refit in stages comes to an end too.
+      if (allowed === 0) return true;
       letGo();
+      allowed -= 1;
       taken = 0;
-      steps = Math.min(steps * 4, 2000);
+      steps *= 2;
       return false;
     }
-    if (!moved) return false;
+    // A growth long after the frame's move is no answer to it.
+    if (paper || !moved || now - movedAt > 5000) return false;
     moved = false;
     taken += 1;
     if (taken <= steps) return false;
@@ -245,6 +255,7 @@ export const VISUAL_FRAME_JS = `(() => {
       // The frame followed a report: the first height has settled.
       if (lastHeight >= 0) settled = true;
       moved = true;
+      movedAt = performance.now();
       lastViewport = viewport;
       root.style.overflowY = "";
       lastHeight = measure();
@@ -275,7 +286,6 @@ export const VISUAL_FRAME_JS = `(() => {
     if (height <= viewport || turned) letGo();
     else if (holdBack()) {
       lastHeight = height;
-      send({ type: "held", height });
       scrollWhenNeeded();
       return;
     }
@@ -309,6 +319,7 @@ export const VISUAL_FRAME_JS = `(() => {
     const page = frame.getAttribute("srcdoc");
     if (page === null || assigned.get(frame) === page) return;
     frame.setAttribute("data-mono-visual", "");
+    if (paper) frame.name = window.name;
     // A new page starts from the starting height, like a top-level load.
     frame.style.removeProperty("height");
     // Already ours, as in a copy of an adopted frame: never wrapped twice.
