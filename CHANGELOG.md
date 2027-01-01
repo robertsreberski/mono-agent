@@ -10,7 +10,8 @@
   Download mark, for an answer's files and ones you send. Files one after
   another form a list. Kinds are named in plain words instead of media types,
   a finished download shows a tick for a moment and leaves nothing under the
-  row, a failure stays, and a file in a sentence is its underlined title.
+  row, a failure stays and says what happened in plain words, and a file in a
+  sentence is its underlined title.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

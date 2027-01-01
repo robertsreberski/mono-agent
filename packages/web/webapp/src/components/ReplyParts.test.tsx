@@ -802,7 +802,7 @@ describe("assistant reply files", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Download report.txt" }));
 
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("failed integrity validation"));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("file was damaged"));
     expect(screen.queryByRole("button", { name: /Download|Try again|Refresh access/u })).not.toBeInTheDocument();
     expect(click).not.toHaveBeenCalled();
   });
@@ -1029,13 +1029,13 @@ describe("assistant reply files", () => {
     {
       name: "expired retention",
       error: new ApiError("Expired at /private/agent/report.txt?token=must-not-leak", 410, "reply_part_expired"),
-      message: "The reply part has expired. (reply_part_expired)",
+      message: "This file has expired.",
       privateDetail: "/private/agent",
     },
     {
       name: "offline or incompatible source",
       error: new ApiError("The attachment source is offline or incompatible.", 409, "reply_attachment_unavailable"),
-      message: "The attachment source is offline or incompatible. (reply_attachment_unavailable)",
+      message: "This file can’t be reached. The agent may be offline.",
       privateDetail: undefined,
     },
   ])("presents $name as a terminal server state without a retry action", async ({ error, message, privateDetail }) => {
@@ -2306,7 +2306,7 @@ describe("a lean link, and a device that kept the picture but not the key", () =
 
     // The refusal is reported as the refusal it was, and the offer is withdrawn
     // because there is nothing left to offer.
-    expect(await screen.findByText("The reply part is unavailable. (reply_part_not_found)")).toBeVisible();
+    expect(await screen.findByText("This file is no longer available.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Download report.txt" })).toBeNull();
     expect(access).toHaveBeenCalledTimes(1);
   });

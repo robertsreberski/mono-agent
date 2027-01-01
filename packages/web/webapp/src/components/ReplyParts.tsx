@@ -322,18 +322,11 @@ interface AttachmentAccessState {
   readonly generation: number;
 }
 
+/** Failures that trying again will not mend, in words a person can use. */
 const TERMINAL_ATTACHMENT_ERROR_MESSAGES = new Map([
-  ["reply_attachment_unavailable", "The attachment source is offline or incompatible."],
-  ["reply_part_expired", "The reply part has expired."],
-  ["reply_part_not_found", "The reply part is unavailable."],
-]);
-const SAFE_TERMINAL_ATTACHMENT_MESSAGES = new Map<string, ReadonlySet<string>>([
-  ["reply_attachment_unavailable", new Set([
-    "The attachment source is offline or incompatible.",
-    "Attachment stream is unavailable.",
-  ])],
-  ["reply_part_expired", new Set(["The reply part has expired."])],
-  ["reply_part_not_found", new Set(["The reply part is unavailable."])],
+  ["reply_attachment_unavailable", "This file can’t be reached. The agent may be offline."],
+  ["reply_part_expired", "This file has expired."],
+  ["reply_part_not_found", "This file is no longer available."],
 ]);
 
 const attachmentDownloadFailure = (error: unknown): Pick<AttachmentDownloadFeedback, "state" | "status"> => {
@@ -341,19 +334,14 @@ const attachmentDownloadFailure = (error: unknown): Pick<AttachmentDownloadFeedb
     return { state: "expired", status: "Download access expired. Refresh and try again." };
   }
   if (error instanceof AttachmentIntegrityError) {
-    return { state: "unavailable", status: "The downloaded file failed integrity validation." };
+    return { state: "unavailable", status: "The downloaded file was damaged, so it wasn’t saved." };
   }
   if (error instanceof AttachmentIncompleteTransferError) {
     return { state: "error", status: "The download was interrupted. Check your connection and try again." };
   }
   if (error instanceof ApiError) {
-    const fallback = error.code === undefined ? undefined : TERMINAL_ATTACHMENT_ERROR_MESSAGES.get(error.code);
-    if (fallback !== undefined && error.code !== undefined) {
-      const message = SAFE_TERMINAL_ATTACHMENT_MESSAGES.get(error.code)?.has(error.message) === true
-        ? error.message
-        : fallback;
-      return { state: "unavailable", status: `${message} (${error.code})` };
-    }
+    const status = error.code === undefined ? undefined : TERMINAL_ATTACHMENT_ERROR_MESSAGES.get(error.code);
+    if (status !== undefined) return { state: "unavailable", status };
   }
   return {
     state: "error",
