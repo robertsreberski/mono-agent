@@ -492,7 +492,7 @@ describe("AssistantMessage grouped parts", () => {
     expect(document.querySelector(".voice-caption")).toBeNull();
   });
 
-  it("shows sent images as a gallery while documents keep their file chip", () => {
+  it("shows sent images as a gallery and a sent document as a file row", () => {
     render(<MessageHarness message={{
       ...userMessage,
       attachments: [
@@ -503,10 +503,17 @@ describe("AssistantMessage grouped parts", () => {
 
     const image = screen.getByRole("img", { name: "first.png" });
     expect(image).toHaveAttribute("src", "/api/v1/uploads/one/content");
-    // An image is the content, so it must not also appear as a filed chip.
-    expect(document.querySelectorAll(".attachment-chip")).toHaveLength(1);
-    expect(screen.getByText("brief.md")).toBeVisible();
-    expect(document.querySelector(".attachment-chip img")).toBeNull();
+    // An image is the content, so it must not also appear as a filed row.
+    const rows = document.querySelectorAll(".message-attachments > .file-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAccessibleName("File attachment: brief.md");
+    expect(document.querySelectorAll(".message-attachments .attachment-chip")).toHaveLength(0);
+    expect(rows[0]!.querySelector(".file-title")).toHaveTextContent("brief.md");
+    expect(rows[0]!.querySelector(".file-meta")).toHaveTextContent("Markdown · 2 KB");
+    const download = screen.getByRole("link", { name: "Download brief.md" });
+    expect(download).toHaveAttribute("href", "/api/v1/uploads/two/content");
+    expect(download).toHaveAttribute("download", "brief.md");
+    expect(rows[0]!.querySelector("img")).toBeNull();
   });
 
   it("opens a sent image full size and pages across the others", () => {
@@ -1273,7 +1280,7 @@ describe("message actions", () => {
 
     // None of them wears a file card.
     expect(screen.queryByRole("region", { name: "File attachment: first.png" })).toBeNull();
-    expect(document.querySelectorAll(".reply-attachment")).toHaveLength(0);
+    expect(document.querySelectorAll(".file-row")).toHaveLength(0);
   });
 
   it("splits a running turn's images where prose still separates them", () => {
@@ -1310,7 +1317,7 @@ describe("message actions", () => {
     const row = document.querySelector(".image-row")!;
     expect(row.querySelectorAll(".image-tile")).toHaveLength(1);
     expect(screen.getByRole("region", { name: "File attachment: second.png" })).toBeVisible();
-    expect(screen.getByText("image/png · 2 KiB")).toBeVisible();
+    expect(screen.getByText("Image · 2 KB")).toBeVisible();
   });
 
   it("renders one stacked process job while its rich reply siblings stay message-owned", () => {
@@ -2189,7 +2196,9 @@ describe("reply files written in place", () => {
     ]);
     expect(within(markdown as HTMLElement).getByRole("region", { name: "File attachment: latency.csv" })).toBeVisible();
     expect(within(markdown as HTMLElement).getByText("Latency samples")).toBeVisible();
-    expect(within(markdown as HTMLElement).getByText("latency.csv · text/csv · 6 KiB")).toBeVisible();
+    // Its kind and size, without the file name or the media type again.
+    expect(within(markdown as HTMLElement).getByText("CSV · 6 KB")).toBeVisible();
+    expect(within(markdown as HTMLElement).getByText("Latency samples")).toHaveAttribute("title", "latency.csv");
     // In order, between the prose that surrounds them.
     const text = markdown.textContent!;
     expect(text.indexOf("before and after")).toBeLessThan(text.indexOf("Raw samples"));
@@ -2197,7 +2206,7 @@ describe("reply files written in place", () => {
     // Placed files leave the row below the answer; the unplaced one stays there.
     const below = Array.from(container.querySelectorAll(".assistant-content > .image-row img"), (img) => img.getAttribute("alt"));
     expect(below).toEqual(["extra.png"]);
-    expect(container.querySelectorAll("section.reply-attachment")).toHaveLength(1);
+    expect(container.querySelectorAll("section.file-row")).toHaveLength(1);
     expectValidNesting();
   });
 
@@ -2234,7 +2243,7 @@ describe("reply files written in place", () => {
     expect(markdown.querySelector("td .image-tile.is-thumb img")).toHaveAttribute("alt", "After");
     // Alone on its line inside a list item and a quote, it is a block again.
     expect(markdown.querySelector("li > .reply-block .image-tile.is-single")).not.toBeNull();
-    expect(markdown.querySelector("blockquote > .reply-block section.reply-attachment")).not.toBeNull();
+    expect(markdown.querySelector("blockquote > .reply-block section.file-row")).not.toBeNull();
     expectValidNesting();
   });
 

@@ -1145,7 +1145,7 @@ button.conversation-reference:hover { box-shadow: inset 0 0 0 1px currentColor; 
 .message-error span { min-width: 0; }
 /* Assistant reply files and MCP Apps are explicit rich parts. App markup is
    never inserted here: only the trusted outer sandbox iframe occupies the card. */
-.reply-attachment, .mcp-app { margin: 12px 0; color: var(--text-soft); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow-sm); }
+.mcp-app { margin: 12px 0; color: var(--text-soft); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow-sm); }
 .restart-agent-card { min-width: 0; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-sm); font-size: 13px; overflow-wrap: anywhere; }
 .restart-agent-copy, .restart-agent-confirm p, .restart-agent-outcome { margin: 0 0 8px; }
 .restart-agent-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -1156,7 +1156,6 @@ button.conversation-reference:hover { box-shadow: inset 0 0 0 1px currentColor; 
 .restart-agent-card.is-success { border-color: var(--success, #4b956b); }
 .restart-agent-card.is-failure { border-color: var(--danger); }
 .restart-agent-card.is-not_confirmed { border-color: var(--line-strong); }
-.reply-attachment { min-height: 52px; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 10px; }
 .reply-part-icon { width: 30px; height: 30px; display: grid; place-items: center; flex: none; color: var(--accent); background: var(--accent-soft); border-radius: 8px; }
 .reply-part-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 2px; }
 .reply-part-copy strong { overflow: hidden; color: var(--text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1463,8 +1462,6 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .attachment-chip.is-error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
 .attachment-icon { width: 20px; height: 20px; display: grid; place-items: center; flex: none; color: var(--accent); background: var(--accent-soft); border-radius: 6px; }
 .attachment-icon img { width: 100%; height: 100%; display: block; object-fit: cover; border-radius: 6px; }
-.attachment-link { min-width: 0; display: flex; align-items: center; gap: 7px; flex: 1; color: inherit; text-decoration: none; }
-.attachment-link:hover .attachment-name { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .attachment-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-progress { position: absolute; left: 0; bottom: 0; width: var(--upload-progress); height: 2px; background: var(--accent); transition: width 120ms linear; }
 .attachment-error { flex: none; font-size: 9px; }
@@ -2156,7 +2153,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 /* Grouping keys off the declared media type, which cannot know whether the bytes
    will resolve. One that never does renders its file card instead: give it a
    line of its own rather than letting it stand in the strip. */
-.image-row > .reply-attachment { flex: 1 1 100%; margin: 0; }
+.image-row > .file-row { flex: 0 0 100%; margin: 0; }
 @media (hover: hover) {
   .image-tile:hover { border-color: var(--accent); }
 }
@@ -2174,7 +2171,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .reply-block { --picture-max-h: 560px; margin: 12px 0; }
 .markdown .reply-block:first-child { margin-top: 0; }
 .markdown .reply-block:last-child { margin-bottom: 0; }
-.reply-block > .reply-images, .reply-block > .reply-attachment { margin: 0; }
+.reply-block > .reply-images { margin: 0; }
 .reply-block > * + * { margin-top: 12px; }
 .reply-picture { display: block; }
 .image-tile.is-single { display: block; height: auto; aspect-ratio: var(--ratio, 4 / 3); width: min(100%, var(--natural-w, 360px), calc(var(--picture-max-h, 560px) * var(--ratio, 1.333))); cursor: zoom-in; }
@@ -2183,24 +2180,22 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .image-tile.is-thumb { display: inline-block; height: 44px; aspect-ratio: var(--ratio, 4 / 3); margin: 0 2px; vertical-align: middle; border-radius: 7px; cursor: zoom-in; }
 .image-tile.is-thumb.is-tappable { display: inline-flex; min-width: 44px; }
 .image-tile.is-thumb.is-tappable .image-tile-load { font-size: 11px; }
-/* A file or a visual written inside a sentence: a chip with its title. */
-.reply-chip { display: inline-flex; max-width: 100%; align-items: center; gap: 5px; margin: 0 1px; padding: 1px 8px; vertical-align: baseline; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: 7px; font: inherit; font-size: 0.92em; line-height: 1.45; cursor: pointer; }
-.reply-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reply-chip svg { flex: none; }
-.reply-chip:hover:not(:disabled):not(.is-quiet):not(.is-failed):not(.is-pending) { color: var(--on-accent); background: var(--accent-strong); }
+/* A file or a visual written inside a sentence: its title, underlined, behind a small mark. */
+.reply-chip { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; margin: 0 1px; padding: 0; vertical-align: bottom; color: var(--text); background: transparent; border-radius: 4px; font: inherit; font-weight: 500; cursor: pointer; }
+.reply-chip > span { min-width: 0; overflow: hidden; text-decoration-line: underline; text-decoration-thickness: 1px; text-decoration-color: var(--line-strong); text-underline-offset: 3px; text-overflow: ellipsis; white-space: nowrap; }
+.reply-chip svg { flex: none; color: var(--accent); }
+.reply-chip:hover:not(:disabled):not(.is-quiet):not(.is-failed):not(.is-pending) > span { text-decoration-color: var(--accent); }
 .reply-chip:disabled { opacity: 0.58; cursor: wait; }
 .reply-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.reply-chip.is-quiet, .reply-chip.is-failed { color: var(--text-muted); background: transparent; border-color: var(--line-strong); cursor: default; }
+.reply-chip:is(.is-quiet, .is-failed, .is-pending) { color: var(--text-muted); font-weight: inherit; cursor: default; }
+.reply-chip:is(.is-quiet, .is-failed, .is-pending) > span { text-decoration-line: none; }
+.reply-chip:is(.is-quiet, .is-failed) svg { color: inherit; }
 .reply-chip.is-failed > span { white-space: normal; }
-.reply-chip.is-pending { color: var(--text-muted); background: var(--surface-subtle); border-color: var(--line); cursor: default; animation: pulse 1.8s ease-in-out infinite; }
+.reply-chip.is-pending { animation: pulse 1.8s ease-in-out infinite; }
 /* A file written in place but not published yet: its title in a pulsing box
    while the answer runs. */
 .reply-pending { min-height: 52px; display: flex; align-items: center; padding: 8px 12px; color: var(--text-muted); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 11px; font-size: 12px; animation: pulse 1.8s ease-in-out infinite; }
 .reply-block .reply-title { margin: 0; }
-/* A reference that could not be shown: one quiet line, not a red block. */
-.reply-block .reply-failed { display: flex; align-items: center; gap: 7px; padding: 3px 0 3px 10px; color: var(--text-muted); border-left: 2px solid var(--line-strong); font-size: 12px; line-height: 1.5; }
-.reply-block .reply-failed { margin: 0; }
-.reply-failed svg { flex: none; }
 @media (prefers-reduced-motion: reduce) {
   .reply-pending, .reply-chip.is-pending { animation: none; }
 }
@@ -2343,8 +2338,6 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .process-job-ask { padding: 6px 8px 7px; }
   .message-user-content { max-width: 88%; padding: 9px 12px; }
   .assistant-content > :is(.activity-root, .activity-row.is-job):first-child { margin-top: -6px; }
-  .reply-attachment { align-items: flex-start; flex-wrap: wrap; }
-  .reply-attachment .reply-part-action { min-height: 42px; margin-left: 40px; }
   .mcp-app > header { align-items: flex-start; flex-wrap: wrap; }
   .mcp-app > header .reply-part-action { min-height: 42px; margin-left: 40px; }
   .mcp-app-frame { max-height: 70dvh; }

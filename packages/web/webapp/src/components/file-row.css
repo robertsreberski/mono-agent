@@ -1,0 +1,79 @@
+/* A file, wherever it is: in an answer, below it, or sent by a person. One row
+   between two rules: a sheet of paper (page 1 of a PDF, blank otherwise), the
+   title over "Kind · size", and what can be done with it. No box, no fill. */
+.file-row { width: min(100%, 520px); min-width: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; margin: 12px 0; padding: 11px 0; color: var(--text-muted); border-block: 1px solid var(--line); text-align: start; }
+/* Files one after another share a rule and read as one list, whether one
+   paragraph holds them or each has its own. */
+.file-row + .file-row { margin-top: -1px; }
+.file-row:has(+ .file-row), .reply-block > .file-row:last-child { margin-bottom: 0; }
+.reply-block > .file-row:first-child { margin-top: 0; }
+.reply-block:has(> .file-row:last-child) + .reply-block > .file-row:first-child { margin-top: -13px; }
+
+.file-sheet { width: 44px; max-height: 62px; aspect-ratio: 210 / 297; flex: none; overflow: hidden; padding: 0; background: var(--surface-subtle); border: 1px solid var(--line-strong); border-radius: 4px; }
+/* No page to show: a small blank sheet with its corner folded, in the same column. */
+.file-sheet.is-blank { width: 28px; max-height: none; aspect-ratio: 7 / 10; margin-inline: 8px; overflow: visible; background: none; border: 0; border-radius: 0; fill: var(--surface-raised); stroke: var(--line-strong); stroke-linejoin: round; }
+.file-sheet.is-blank > path + path { fill: var(--surface-subtle); }
+.file-sheet.is-page { background: #fff; cursor: pointer; }
+/* A wide page is a low sheet: what can be pressed stays a thumb tall around it. */
+.file-sheet.is-page, .file-sheet.is-tap { position: relative; overflow: visible; }
+.file-sheet.is-page::after, .file-sheet.is-tap::after { position: absolute; inset: min(0px, calc((100% - 44px) / 2)) -1px; content: ""; }
+/* A very long page shows its top, never squeezed. */
+.file-sheet > img { width: 100%; height: 100%; display: block; object-fit: cover; object-position: top; border-radius: 3px; }
+.file-sheet.is-loading { animation: pulse 1.8s ease-in-out infinite; }
+/* Lean: nothing is fetched until this is pressed. */
+.file-sheet.is-tap { display: grid; place-items: center; color: var(--accent); cursor: pointer; }
+.file-sheet.is-tap:hover { background: var(--surface-hover); }
+
+.file-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 1px; }
+/* As tall as a page at least, so the row keeps its height whatever shape page 1 turns out to have. */
+.file-row.has-page > .file-copy { min-height: 62px; }
+.file-title { color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.file-meta { display: grid; font-size: 12.5px; line-height: 1.45; }
+.file-meta > span, .file-meta[data-room]::before { grid-area: 1 / 1; min-width: 0; }
+.file-meta[data-room]::before { visibility: hidden; content: attr(data-room); }
+
+/* Words are what to do next, in the accent; the Download mark is the same quiet mark at the end of every row. */
+.file-actions { display: flex; flex: none; align-items: center; }
+.file-action { min-width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px; color: var(--accent); background: transparent; border-radius: 10px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+/* The last one ends where the rule ends; its target reaches inward instead. */
+.file-action:last-child { justify-content: flex-end; padding-inline-end: 2px; }
+.file-action:not(:last-child) { padding-inline-end: 0; }
+.file-action:hover { text-decoration: underline; text-underline-offset: 3px; }
+.file-action:focus-visible { outline-offset: 0; }
+.file-action > svg { color: var(--text-soft); }
+.file-action:hover > svg { color: var(--text); }
+.file-action.is-done > svg { color: var(--success); }
+.file-action:disabled { opacity: 1; cursor: wait; }
+.file-action:disabled > svg { animation: pulse 1.2s ease-in-out infinite; }
+
+/* Under the row, in line with its title: only a failure is shown, and it stays. */
+.file-note { flex-basis: 100%; margin: 2px 0 1px 56px; color: var(--text-soft); font-size: 12.5px; line-height: 1.45; }
+.file-note.is-unavailable { color: var(--danger); }
+
+/* A file that could not be shown is a line in the same list: quiet, not a red block. */
+.reply-failed { font-size: 12.5px; line-height: 1.45; }
+.reply-failed > svg { flex: none; margin-inline: 15px; }
+.reply-failed > span { min-width: 0; flex: 1; }
+
+/* Sent by a person: the rows stand in their message, ruled only from each other. */
+.message-attachments:has(> .file-row) { flex-direction: column; flex-wrap: nowrap; gap: 0; }
+.message-attachments > .file-row { width: auto; margin: 0; padding-block: 9px; border: 0; }
+.message-attachments > .file-row:first-child { padding-top: 2px; }
+.message-attachments > .file-row:last-child { padding-bottom: 5px; }
+/* Files and no text: the same room under the last row as over the first. */
+.message-attachments:has(> .file-row):has(+ .markdown:empty) { margin-bottom: 0; }
+.message-attachments:has(+ .markdown:empty) > .file-row:last-child { padding-bottom: 2px; }
+.message-attachments > .file-row + .file-row { border-top: 1px solid var(--line); }
+
+@media (hover: none), (pointer: coarse) {
+  .file-action { min-width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-sheet.is-loading, .file-action:disabled > svg { animation: none; }
+  .file-action:disabled { opacity: 0.5; }
+}
+@media (forced-colors: active) {
+  .file-row, .file-sheet { border-color: CanvasText; }
+  .file-action > svg { color: inherit; }
+  .file-sheet.is-blank, .file-sheet.is-blank > path + path { fill: Canvas; stroke: CanvasText; }
+}

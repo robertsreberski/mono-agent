@@ -286,13 +286,73 @@ describe("reply files written in place, in Chromium", () => {
     const reply = document.querySelector<HTMLElement>(".message-assistant")!;
     expect(reply.getBoundingClientRect().height).toBeLessThan(1700);
     expect(document.querySelector(".reply-failed")).toHaveTextContent("Couldn’t show “Tablet layout”: file not found");
-    expect(document.querySelector(".reply-block section.reply-attachment")).toHaveTextContent("Latency samples");
+    expect(document.querySelector(".reply-block section.file-row")).toHaveTextContent("Latency samples");
     if (shotDirectory) {
       await page.screenshot({
         path: `${shotDirectory}/inline-replies-${label}-${scheme}.png`,
         element: document.querySelector<HTMLElement>("[data-testid='column']")!,
       });
     }
+  });
+
+  it("lists files one after another as rows on shared rules, with nothing under a row at rest, at 320px", async () => {
+    await page.viewport(320, 900);
+    document.body.style.margin = "0";
+    const file = (id: string, name: string, mediaType: string, sizeBytes: number) => ({
+      type: "attachment" as const, id, artifactId: `artifact-${id}`, name, mediaType, sizeBytes,
+      integrityId: `sha256:${id.replaceAll("-", "").padEnd(64, "0")}`,
+      contentUrl: `/api/v1/threads/thread/messages/reply/reply-attachments/${id}/content?expires=1234567890&token=${"a".repeat(43)}`,
+    });
+    const message: WebMessage = {
+      id: "files", threadId: "thread", role: "assistant", status: "complete", attachments: [],
+      createdAt: "2026-12-31T10:00:00.000Z", updatedAt: "2026-12-31T10:00:01.000Z",
+      parts: [
+        {
+          type: "text",
+          text: [
+            "The numbers, three ways:",
+            "",
+            `![Latency samples](reply-part:${ids.samples})`,
+            "",
+            `![Latency by region and release, with the method notes and every appendix](reply-part:${ids.panel})`,
+            `![Raw samples](reply-part:${ids.diagram})`,
+            "",
+            "That is all of them.",
+          ].join("\n"),
+        },
+        file(ids.samples, "latency.csv", "text/csv", 42),
+        file(ids.panel, "latency-by-region-and-release-with-method-notes.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 48_213),
+        file(ids.diagram, "raw-samples.zip", "application/zip", 3_482_112),
+      ],
+    };
+    render(<Harness message={message} />);
+    await waitFor(() => expect(document.querySelectorAll(".reply-block section.file-row")).toHaveLength(3));
+    const rows = [...document.querySelectorAll<HTMLElement>(".reply-block section.file-row")];
+    expect(rows.map((row) => row.querySelector(".file-meta")!.textContent!.replace(/\s+/gu, " ")))
+      .toEqual(["CSV · 42 B", "Spreadsheet · 48 KB", "ZIP archive · 3.5 MB"]);
+    // One list: each row starts on the rule the one before ends on, in one paragraph or in two.
+    for (const [index, row] of rows.entries()) {
+      if (index > 0) expect(row.getBoundingClientRect().top).toBeCloseTo(rows[index - 1]!.getBoundingClientRect().bottom - 1, 0);
+    }
+    for (const row of rows) {
+      // The status is there for a screen reader and takes no room: the row ends under its own content.
+      const status = row.querySelector<HTMLElement>("[role='status']")!;
+      expect(status).toBeEmptyDOMElement();
+      expect(status).toHaveClass("sr-only");
+      const style = getComputedStyle(row);
+      const content = row.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      const tallest = Math.max(...[".file-sheet", ".file-copy", ".file-actions"].map((part) => row.querySelector(part)!.getBoundingClientRect().height));
+      expect(content).toBeCloseTo(tallest, 0);
+      // No text under 11px, and nothing past the edge of a 320px screen.
+      for (const line of row.querySelectorAll<HTMLElement>(".file-title, .file-meta")) expect(parseFloat(getComputedStyle(line).fontSize)).toBeGreaterThanOrEqual(11);
+      expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(320);
+      const download = row.querySelector<HTMLElement>(".file-action")!;
+      expect(download.getBoundingClientRect().right).toBeLessThanOrEqual(row.getBoundingClientRect().right);
+    }
+    // The long title wraps instead of pushing Download off the row.
+    expect(rows[1]!.querySelector(".file-title")!.getBoundingClientRect().height).toBeGreaterThan(30);
+    const markdown = document.querySelector<HTMLElement>(".message-assistant .markdown")!;
+    expect(markdown.scrollWidth).toBeLessThanOrEqual(markdown.clientWidth);
   });
 });
 

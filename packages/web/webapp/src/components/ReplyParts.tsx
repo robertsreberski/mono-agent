@@ -17,12 +17,14 @@ import {
 import { ApiError, api, isReplyAccessExpired, sameOriginReplyUrl } from "../api";
 import { useDataMode } from "../data-mode";
 import { recordTransferredBody } from "../data-usage";
+import { fileKind, fileSize } from "../file-labels";
 import { isMcpAppProtocolVersion } from "../mcp-app-protocol";
 import type { McpAppPart, McpAppResource, MessagePart } from "../types";
 import { Icon } from "./Icon";
 import { ImageTile, PictureSlot } from "./ImageGallery";
 import { useReplyAttachmentAccess } from "./reply-access";
 import { isReplyImage, isReplyPdf, isReplySvg, isReplyVisual } from "./reply-image";
+import { type DownloadState, type FileDownload, FileDownloadAction, FileNote, FileRow } from "./FileRow";
 import { ReplyPdf } from "./ReplyPdf";
 import { rememberFigureSize } from "../figure-sizes";
 import {
@@ -301,13 +303,14 @@ const sameAttachmentIdentity = (left: ReplyAttachmentPart, right: ReplyAttachmen
   && left.integrityId === right.integrityId
   && left.expiresAt === right.expiresAt;
 
-type AttachmentDownloadState = "idle" | "refreshing" | "started" | "expired" | "error" | "unavailable";
-
 interface AttachmentDownloadFeedback {
   readonly identity: string;
-  readonly state: AttachmentDownloadState;
+  readonly state: DownloadState;
   readonly status: string;
 }
+
+/** How long a finished download stays told before the file is at rest again. */
+export const DOWNLOAD_DONE_MS = 3_000;
 
 class AttachmentIntegrityError extends Error {}
 class AttachmentIncompleteTransferError extends Error {}
@@ -319,18 +322,11 @@ interface AttachmentAccessState {
   readonly generation: number;
 }
 
+/** Failures that trying again will not mend, in words a person can use. */
 const TERMINAL_ATTACHMENT_ERROR_MESSAGES = new Map([
-  ["reply_attachment_unavailable", "The attachment source is offline or incompatible."],
-  ["reply_part_expired", "The reply part has expired."],
-  ["reply_part_not_found", "The reply part is unavailable."],
-]);
-const SAFE_TERMINAL_ATTACHMENT_MESSAGES = new Map<string, ReadonlySet<string>>([
-  ["reply_attachment_unavailable", new Set([
-    "The attachment source is offline or incompatible.",
-    "Attachment stream is unavailable.",
-  ])],
-  ["reply_part_expired", new Set(["The reply part has expired."])],
-  ["reply_part_not_found", new Set(["The reply part is unavailable."])],
+  ["reply_attachment_unavailable", "This file can’t be reached. The agent may be offline."],
+  ["reply_part_expired", "This file has expired."],
+  ["reply_part_not_found", "This file is no longer available."],
 ]);
 
 const attachmentDownloadFailure = (error: unknown): Pick<AttachmentDownloadFeedback, "state" | "status"> => {
@@ -338,19 +334,14 @@ const attachmentDownloadFailure = (error: unknown): Pick<AttachmentDownloadFeedb
     return { state: "expired", status: "Download access expired. Refresh and try again." };
   }
   if (error instanceof AttachmentIntegrityError) {
-    return { state: "unavailable", status: "The downloaded file failed integrity validation." };
+    return { state: "unavailable", status: "The downloaded file was damaged, so it wasn’t saved." };
   }
   if (error instanceof AttachmentIncompleteTransferError) {
     return { state: "error", status: "The download was interrupted. Check your connection and try again." };
   }
   if (error instanceof ApiError) {
-    const fallback = error.code === undefined ? undefined : TERMINAL_ATTACHMENT_ERROR_MESSAGES.get(error.code);
-    if (fallback !== undefined && error.code !== undefined) {
-      const message = SAFE_TERMINAL_ATTACHMENT_MESSAGES.get(error.code)?.has(error.message) === true
-        ? error.message
-        : fallback;
-      return { state: "unavailable", status: `${message} (${error.code})` };
-    }
+    const status = error.code === undefined ? undefined : TERMINAL_ATTACHMENT_ERROR_MESSAGES.get(error.code);
+    if (status !== undefined) return { state: "unavailable", status };
   }
   return {
     state: "error",
@@ -790,6 +781,15 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
       }
     };
   }, [identity]);
+
+  // A finished download says so for a moment; then the file is at rest again.
+  useEffect(() => {
+    if (downloadFeedback?.state !== "started") return undefined;
+    const timer = window.setTimeout(() => {
+      setDownloadFeedback((current) => current === downloadFeedback ? null : current);
+    }, DOWNLOAD_DONE_MS);
+    return () => window.clearTimeout(timer);
+  }, [downloadFeedback]);
 
   let declaredContentUrl: string | undefined;
   try {
@@ -1257,7 +1257,16 @@ function ReplyFile({
 /** What one reply file can do, as `useReplyAttachment` returns it. */
 export type ReplyFileAccess = ReturnType<typeof useReplyAttachment>;
 
-/** The file card: name, type and size, and Download. Also what a PDF falls back to. */
+/** A reply file's download, as its row's Download mark takes it. */
+export const replyDownload = (file: ReplyFileAccess): FileDownload =>
+  ({ kind: "action", start: file.startDownload, state: file.downloadState });
+
+/** A reply file's download, told to a screen reader and shown when it went wrong. */
+export function ReplyFileNote({ file }: { readonly file: ReplyFileAccess }) {
+  return <FileNote state={file.unavailable ? "unavailable" : file.downloadState}>{file.downloadStatus}</FileNote>;
+}
+
+/** A reply file as a row: its title, `Kind · size` and Download. */
 export function FileCard({
   part,
   title,
@@ -1267,38 +1276,17 @@ export function FileCard({
   readonly title?: string;
   readonly file: ReplyFileAccess;
 }) {
-  const label = title?.trim() || part.name;
   return (
-    <section className="reply-attachment" aria-label={`File attachment: ${part.name}`}>
-      <span className="reply-part-icon"><Icon name="file" size={16} /></span>
-      <span className="reply-part-copy">
-        <strong>{label}</strong>
-        <span>{title?.trim() ? `${part.name} · ` : ""}{part.mediaType} · {formatBytes(part.sizeBytes)}</span>
-      </span>
-      {!file.unavailable && (
-        <button
-          type="button"
-          className="reply-part-action"
-          disabled={file.downloadState === "refreshing"}
-          onClick={file.startDownload}
-        >
-          {downloadLabel(file.downloadState)}
-          <span className="sr-only"> {part.name}</span>
-        </button>
-      )}
-      <span
-        className={`reply-part-status${file.unavailable ? " is-unavailable" : ""}`}
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-      >{file.downloadStatus}</span>
-    </section>
+    <FileRow
+      label={`File attachment: ${part.name}`}
+      title={title?.trim() || part.name}
+      name={part.name}
+      meta={[fileKind(part.name, part.mediaType), fileSize(part.sizeBytes)]}
+      {...(file.unavailable ? {} : { actions: <FileDownloadAction download={replyDownload(file)} name={part.name} /> })}
+      note={<ReplyFileNote file={file} />}
+    />
   );
 }
-
-/** The Download button's words, which say what pressing it again will do. */
-export const downloadLabel = (state: AttachmentDownloadState): string =>
-  state === "expired" ? "Refresh access" : state === "error" ? "Try again" : "Download";
 
 export function ReplyFailurePart({ data }: DataMessagePartProps) {
   const part = parseFailure(data);

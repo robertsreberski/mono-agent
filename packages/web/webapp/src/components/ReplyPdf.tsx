@@ -4,7 +4,9 @@ import { type CSSProperties, type ReactNode, type RefObject, useEffect, useLayou
 import { useDataMode } from "../data-mode";
 import { figureSize, rememberFigureSize } from "../figure-sizes";
 import { drawFirstPage, drawPage, loadPdfJs, openPdf, pageSize, type PdfDocument, type PdfPage } from "../pdf-reader";
+import { fileSize } from "../file-labels";
 import type { MessagePart } from "../types";
+import { downloadLabel, type FileDownload, FileDownloadAction, FileRow } from "./FileRow";
 import { Icon } from "./Icon";
 import {
   acquireReplyImageBlob,
@@ -12,7 +14,7 @@ import {
   publishReplyImageBlob,
   releaseReplyImageBlob,
 } from "./reply-image-cache";
-import { downloadLabel, FileCard, useReplyAttachment } from "./ReplyParts";
+import { FileCard, replyDownload, ReplyFileNote, useReplyAttachment } from "./ReplyParts";
 import { VisualSheet } from "./VisualDialog";
 import "./reply-pdf.css";
 
@@ -29,23 +31,11 @@ export interface PdfSource {
   readonly read: (signal: AbortSignal) => Promise<Blob>;
 }
 
-/** How a PDF is downloaded: a plain link to the console's own copy, or the reply file's download. */
-export type PdfDownload =
-  | { readonly kind: "link"; readonly href: string }
-  | { readonly kind: "action"; readonly start: () => void; readonly busy: boolean; readonly label: string };
-
-/** How wide page 1 is drawn for the card, in CSS pixels; the card shows it at up to this width. */
+/** How wide page 1 is drawn for its row, in CSS pixels; the row shows it smaller, and stays sharp. */
 const PREVIEW_WIDTH = 140;
 /** A page shape to hold until the real one is known: A4 portrait. */
 const DEFAULT_RATIO = "210 / 297";
 const PREVIEW_PRELOAD_MARGIN = "600px";
-
-/** `7 KB`, `1.4 MB`, as the card names a size. */
-export const pdfSizeLabel = (size: number): string => {
-  if (size < 1000) return `${size} B`;
-  if (size < 1000 * 1000) return `${Math.round(size / 1000)} KB`;
-  return `${(size / (1000 * 1000)).toFixed(1)} MB`;
-};
 
 const pagesLabel = (pages: number): string => `${pages} ${pages === 1 ? "page" : "pages"}`;
 
@@ -117,13 +107,14 @@ function usePdfPreview(source: PdfSource, lean: boolean) {
   };
 }
 
+/** Download in the reader: a mark in its bar, words where opening failed. */
 function DownloadControl({ download, name, className, icon = false }: {
-  readonly download: PdfDownload;
+  readonly download: FileDownload;
   readonly name: string;
   readonly className: string;
   readonly icon?: boolean;
 }) {
-  const label = download.kind === "link" ? "Download" : download.label;
+  const label = download.kind === "link" ? "Download" : downloadLabel(download.state);
   const content = icon
     ? <Icon name="download" size={17} />
     : <>{label}<span className="sr-only"> {name}</span></>;
@@ -133,7 +124,7 @@ function DownloadControl({ download, name, className, icon = false }: {
       <button
         type="button"
         className={className}
-        disabled={download.busy}
+        disabled={download.state === "refreshing"}
         onClick={download.start}
         {...(icon ? { "aria-label": `${label} ${name}` } : {})}
       >{content}</button>
@@ -141,22 +132,19 @@ function DownloadControl({ download, name, className, icon = false }: {
 }
 
 /**
- * A PDF on a line of its own, below an answer, or sent by a person: page 1 in
- * its own proportions, the title, the file name, `PDF · 12 pages · 7 KB`, Open
- * and Download. A PDF that cannot be drawn is the plain file it was before.
+ * A PDF on a line of its own, below an answer, or sent by a person: the file
+ * row with page 1 as its sheet, `PDF · 12 pages · 7 KB`, Open and Download. A
+ * PDF that cannot be drawn is the plain file row, with Download alone.
  */
 export function PdfCard({
   source,
   download,
-  fallback,
-  status,
+  note,
 }: {
   readonly source: PdfSource;
-  readonly download: PdfDownload;
-  /** What shows when the PDF cannot be drawn: the plain card or chip. */
-  readonly fallback: ReactNode;
-  /** A download's progress or failure, told beneath the buttons. */
-  readonly status?: ReactNode;
+  readonly download: FileDownload;
+  /** A download's progress or failure. */
+  readonly note?: ReactNode;
 }) {
   const lean = useDataMode() === "lean";
   // Page 1 and the reader read the bytes once between them.
@@ -166,9 +154,10 @@ export function PdfCard({
   const [reading, setReading] = useState(false);
   const [readerFailed, setReaderFailed] = useState(false);
   const openRef = useRef<HTMLButtonElement>(null);
-  const slotRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLElement>(null);
   const failed = preview.status === "failed" || readerFailed;
   const remembered = figureSize(source.key);
+  const size = source.sizeBytes === undefined ? undefined : fileSize(source.sizeBytes);
 
   const open = () => {
     // Opening buys the bytes, so it also counts as the tap Lean waits for.
@@ -177,42 +166,40 @@ export function PdfCard({
   };
   const close = () => {
     setReading(false);
-    // The card became the plain file while the reader was open: focus goes to its first control.
-    if (failed) window.setTimeout(() => slotRef.current?.querySelector<HTMLElement>("button, a")?.focus(), 0);
+    // The row became the plain file while the reader was open: focus goes to its first control.
+    if (failed) window.setTimeout(() => rowRef.current?.querySelector<HTMLElement>("button, a")?.focus(), 0);
   };
 
-  const meta = ["PDF", remembered?.pages === undefined ? undefined : pagesLabel(remembered.pages),
-    source.sizeBytes === undefined ? undefined : pdfSizeLabel(source.sizeBytes)].filter(Boolean).join(" · ");
-  const ratio = remembered === undefined ? DEFAULT_RATIO : `${remembered.width} / ${remembered.height}`;
-  const pageStyle = { aspectRatio: ratio } as CSSProperties;
+  const pages = failed ? undefined : remembered?.pages;
+  const meta = ["PDF", pages === undefined ? undefined : pagesLabel(pages), size];
+  // The page count comes with page 1: keep its room, so a narrow row does not grow a line then.
+  const room = failed || pages !== undefined ? undefined : ["PDF", pagesLabel(10), size];
+  const sheetStyle = { aspectRatio: remembered === undefined ? DEFAULT_RATIO : `${remembered.width} / ${remembered.height}` } as CSSProperties;
 
-  let page: ReactNode;
-  if (preview.status === "tap") {
-    page = (
-      <button
-        type="button"
-        className="pdf-card-page is-tap"
-        style={pageStyle}
-        onClick={preview.request}
-        aria-label={`Show page 1 of ${source.title}${source.sizeBytes === undefined ? "" : `, ${pdfSizeLabel(source.sizeBytes)}`}`}
-      >
-        <span aria-hidden="true">Show page 1</span>
-        {source.sizeBytes !== undefined && <span className="pdf-card-page-size" aria-hidden="true">{pdfSizeLabel(source.sizeBytes)}</span>}
+  let sheet: ReactNode;
+  if (failed) {
+    sheet = undefined;
+  } else if (preview.status === "tap") {
+    // Lean: nothing is fetched until this is pressed, and it says what that costs.
+    const ask = `Show page 1 of ${source.title}${size === undefined ? "" : `, ${size}`}`;
+    sheet = (
+      <button type="button" className="file-sheet is-tap" style={sheetStyle} onClick={preview.request} aria-label={ask} title={ask}>
+        <Icon name="eye" size={16} />
       </button>
     );
   } else if (preview.status === "ready" && preview.src !== undefined) {
     // A second way into the reader for a pointer; Open is the one for a keyboard.
-    page = (
-      <div className="pdf-card-page" style={pageStyle} onClick={open}>
+    sheet = (
+      <span className="file-sheet is-page" style={sheetStyle} onClick={open}>
         <img src={preview.src} alt={`Page 1 of ${source.title}`} />
-      </div>
+      </span>
     );
   } else {
-    page = (
-      <div
-        ref={preview.holderRef as RefObject<HTMLDivElement | null>}
-        className="pdf-card-page is-loading"
-        style={pageStyle}
+    sheet = (
+      <span
+        ref={preview.holderRef as RefObject<HTMLSpanElement | null>}
+        className="file-sheet is-loading"
+        style={sheetStyle}
         role="img"
         aria-busy="true"
         aria-label={`Loading page 1 of ${source.title}`}
@@ -221,24 +208,27 @@ export function PdfCard({
   }
 
   return (
-    <div ref={slotRef} className="pdf-slot">
-      {failed ? fallback : (
-        <section className="pdf-card" aria-label={`PDF: ${source.name}`}>
-          {page}
-          <div className="pdf-card-copy">
-            <strong className="pdf-card-title">{source.title}</strong>
-            {source.title !== source.name && <span className="pdf-card-name">{source.name}</span>}
-            <span className="pdf-card-meta">{meta}</span>
-            <span className="pdf-card-actions">
-              <button ref={openRef} type="button" className="pdf-card-button is-primary" onClick={open}>
+    <>
+      <FileRow
+        ref={rowRef}
+        label={`${failed ? "File attachment" : "PDF"}: ${source.name}`}
+        sheet={sheet}
+        title={source.title}
+        name={source.name}
+        meta={meta}
+        room={room}
+        actions={(
+          <>
+            {!failed && (
+              <button ref={openRef} type="button" className="file-action is-open" onClick={open}>
                 Open<span className="sr-only"> {source.title}</span>
               </button>
-              <DownloadControl download={download} name={source.name} className="pdf-card-button" />
-            </span>
-            {status}
-          </div>
-        </section>
-      )}
+            )}
+            <FileDownloadAction download={download} name={source.name} />
+          </>
+        )}
+        note={note}
+      />
       {reading && (
         <PdfReader
           source={shared}
@@ -248,7 +238,7 @@ export function PdfCard({
           returnFocus={openRef}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -303,7 +293,7 @@ function useSharedRead(read: PdfSource["read"]): PdfSource["read"] {
 }
 
 /** A PDF inside a sentence or a table cell: a chip that opens the reader. */
-export function PdfChip({ source, download }: { readonly source: PdfSource; readonly download: PdfDownload }) {
+export function PdfChip({ source, download }: { readonly source: PdfSource; readonly download: FileDownload }) {
   const chipRef = useRef<HTMLButtonElement>(null);
   const [reading, setReading] = useState(false);
   return (
@@ -347,7 +337,7 @@ export function PdfReader({
   returnFocus,
 }: {
   readonly source: PdfSource;
-  readonly download: PdfDownload;
+  readonly download: FileDownload;
   readonly onClose: () => void;
   readonly onFailed?: () => void;
   readonly returnFocus: RefObject<HTMLElement | null>;
@@ -637,7 +627,7 @@ function PdfPageView({ pdf, number, width, height, near }: {
 }
 
 /**
- * An agent's PDF: the card where the answer places it or below the answer, a
+ * An agent's PDF: its row where the answer places it or below the answer, a
  * chip inside a sentence. Its bytes come from the console's durable copy
  * first, then the authorized read through the agent.
  */
@@ -655,26 +645,9 @@ export function ReplyPdf({ part, title, layout }: {
       : <FileCard part={part} file={file} {...(title === undefined ? {} : { title })} />;
   }
   const source: PdfSource = { key: part.integrityId, title: label, name: part.name, sizeBytes: part.sizeBytes, read: file.readBytes };
-  const download: PdfDownload = {
-    kind: "action",
-    start: file.startDownload,
-    busy: file.downloadState === "refreshing",
-    label: downloadLabel(file.downloadState),
-  };
-  // Another file in this place is a new card or chip, with nothing carried over.
+  const download = replyDownload(file);
+  // Another file in this place is a new row or chip, with nothing carried over.
   const identity = `${part.id} ${part.integrityId}`;
   if (compact) return <PdfChip key={identity} source={source} download={download} />;
-  return (
-    <PdfCard
-      key={identity}
-      source={source}
-      download={download}
-      fallback={<FileCard part={part} file={file} {...(title === undefined ? {} : { title })} />}
-      status={(
-        <span className="reply-part-status pdf-card-status" role="status" aria-live="polite" aria-atomic="true">
-          {file.downloadStatus}
-        </span>
-      )}
-    />
-  );
+  return <PdfCard key={identity} source={source} download={download} note={<ReplyFileNote file={file} />} />;
 }

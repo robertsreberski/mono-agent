@@ -2205,7 +2205,7 @@ agent capability URL.
 An answer may place its own files in its text as
 `![Title](reply-part:<part id>)`. The PWA resolves an id only against that
 message's attachments, shows pictures (raster and SVG, the latter through a
-typed Blob in `<img>`) and file cards in place, and a
+typed Blob in `<img>`) and file rows in place, and a
 `reply-part:failed-<code>` reference as one quiet line. Placed files are not
 repeated below the answer. Search, thread previews, job cards, push previews,
 Copy and PDF export read references by title

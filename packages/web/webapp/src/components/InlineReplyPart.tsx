@@ -65,10 +65,10 @@ function useResolveReference(): (reference: InlineReference) => Resolved {
 
 function FailureLine({ title, code }: { readonly title: string; readonly code: ReplyReferenceFailureCode }) {
   return (
-    <p className="reply-failed" role="note">
+    <div className="file-row reply-failed" role="note">
       <Icon name="alert" size={14} />
       <span>{failureText(title, code)}</span>
-    </p>
+    </div>
   );
 }
 

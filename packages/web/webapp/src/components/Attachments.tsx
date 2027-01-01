@@ -8,10 +8,12 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import { fileKind, fileSize } from "../file-labels";
 import { useRecordedAudio } from "../recorded-audio-context";
 import { isAudioAttachment, presentTranscripts, type TranscriptPresentation } from "../voice-transcripts";
 import { VoiceNote } from "./VoiceNote";
 import { type GalleryImage, ImageGrid } from "./ImageGallery";
+import { FileDownloadAction, FileRow } from "./FileRow";
 import { Icon } from "./Icon";
 import { isReplyPdf } from "./reply-image";
 import { PdfCard } from "./ReplyPdf";
@@ -69,8 +71,13 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
     actions={<>
       {removable && <AttachmentPrimitive.Remove className="icon-button" aria-label="Remove file"><Icon name="close" size={14} /></AttachmentPrimitive.Remove>}
     </>} />;
-  const chipContent = (
-    <>
+  // A sent file is a row of the same family as an agent's; the composer keeps its chip.
+  if (isMessageAttachment) return <SentFile id={id} name={name} contentType={contentType} href={href} />;
+  return (
+    <AttachmentPrimitive.Root
+      className={`attachment-chip${isError ? " is-error" : ""}`}
+      aria-label={`${type} attachment${isUploading ? `, ${progress}% uploaded` : ""}`}
+    >
       <span className="attachment-icon">
         {image?.type === "image" && href ? (
           <img src={href} alt="" loading="lazy" />
@@ -81,28 +88,6 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
       <span className="attachment-name">
         <AttachmentPrimitive.Name />
       </span>
-    </>
-  );
-
-  const chip = (
-    <AttachmentPrimitive.Root
-      className={`attachment-chip${isError ? " is-error" : ""}`}
-      aria-label={`${type} attachment${isUploading ? `, ${progress}% uploaded` : ""}`}
-    >
-      {isMessageAttachment && href ? (
-        <a
-          className="attachment-link"
-          href={href}
-          target={type === "image" ? "_blank" : undefined}
-          rel={type === "image" ? "noreferrer" : undefined}
-          download={type === "image" ? undefined : name}
-          aria-label={`${type === "image" ? "Open" : "Download"} ${name}`}
-        >
-          {chipContent}
-        </a>
-      ) : (
-        chipContent
-      )}
       {isUploading && (
         <span
           className="attachment-progress"
@@ -122,23 +107,29 @@ function AttachmentChip({ removable }: { readonly removable: boolean }) {
       )}
     </AttachmentPrimitive.Root>
   );
-  // A sent PDF shows its first page and opens in the console; the chip is
-  // what it falls back to.
-  if (isMessageAttachment && href && isReplyPdf(contentType)) {
-    return <SentPdf id={id} name={name} href={href} fallback={chip} />;
-  }
-  return chip;
 }
 
-function SentPdf({ id, name, href, fallback }: {
+/** A file a person sent: its row, with page 1 and Open when it is a PDF. */
+function SentFile({ id, name, contentType, href }: {
   readonly id: string;
   readonly name: string;
-  readonly href: string;
-  readonly fallback: ReactNode;
+  readonly contentType: string | undefined;
+  readonly href: string | undefined;
 }) {
   const sizes = useAuiState((state) => (state.message.metadata.custom as { attachmentSizes?: Readonly<Record<string, unknown>> } | undefined)?.attachmentSizes);
   const declared = sizes?.[id];
   const sizeBytes = typeof declared === "number" && Number.isSafeInteger(declared) ? declared : undefined;
+  if (href === undefined || !isReplyPdf(contentType)) {
+    return (
+      <FileRow
+        label={`File attachment: ${name}`}
+        title={name}
+        name={name}
+        meta={[fileKind(name, contentType), sizeBytes === undefined ? undefined : fileSize(sizeBytes)]}
+        {...(href === undefined ? {} : { actions: <FileDownloadAction download={{ kind: "link", href }} name={name} /> })}
+      />
+    );
+  }
   return (
     <PdfCard
       key={id}
@@ -156,7 +147,6 @@ function SentPdf({ id, name, href, fallback }: {
         },
       }}
       download={{ kind: "link", href }}
-      fallback={fallback}
     />
   );
 }
