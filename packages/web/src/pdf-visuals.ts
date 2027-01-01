@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import type { WebTheme } from "./appearance-contract.js";
-import { PDF_LIMITS, type PdfAttachment, type PdfDrawFailure, type PdfDrawItem, type PdfPicture, type PdfPictureSlice } from "./pdf-model.js";
+import { PDF_LIMITS, type PdfAttachment, type PdfDrawFailure, type PdfDrawItem, type PdfPicture, type PdfPictureStrip, type PdfQuietRun } from "./pdf-model.js";
 import { launchPdfBrowser, type PdfBrowser } from "./pdf-browser.js";
 import { isWholeDocument, replyVisualHeaders, replyVisualPreamble, VISUAL_SNIFF_BYTES } from "./reply-visual-kit.js";
 
@@ -24,8 +24,8 @@ import { isWholeDocument, replyVisualHeaders, replyVisualPreamble, VISUAL_SNIFF_
 export const PDF_DRAW_ORIGIN = "https://pdf-export.invalid";
 /** Device pixels per CSS px: sharp on A4 at the column's width. */
 export const PDF_DRAW_SCALE = 2;
-/** The tallest slice, in CSS px: one A4 page of text width at 640 CSS px. */
-export const PDF_SLICE_HEIGHT = 950;
+/** CSS px a strip reaches into the next one, which is drawn over it: no seam shows. */
+export const PDF_STRIP_OVERLAP = 2;
 /** How long a page may settle after its load, and after its last change of height. */
 const SETTLE_MS = 500;
 
@@ -124,18 +124,15 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
             files.set(path, { type: "text/html; charset=utf-8", body: visualDocument(source!, options.theme), headers: replyVisualHeaders([]) });
             const tab = await openTab(active, tops);
             try {
-              const box = await tab.evaluate<Box & { readonly reported: number }>(`monoPdfExport.page(${JSON.stringify(path)}, ${SETTLE_MS})`);
+              const box = await tab.evaluate<Box & { readonly reported: number }>(`monoPdfExport.page(${JSON.stringify(path)}, ${SETTLE_MS}, ${PDF_LIMITS.drawQuietMs})`);
               const cut = box.reported > PDF_LIMITS.pageHeight;
               let height = Math.max(1, Math.min(PDF_LIMITS.pageHeight, Math.round(box.height)));
               await tab.viewport(Math.ceil(box.y + height));
-              if (cut) {
-                // Past the guard, end on a quiet row rather than through a line.
-                const from = Math.max(0, height - 300);
-                const quiet = quietRow(await tab.capture({ ...box, y: box.y + from, height: height - from }), PDF_DRAW_SCALE);
-                if (quiet !== undefined) height = from + quiet;
-              }
-              const slices = await sliceCapture((clip) => tab.capture(clip), { ...box, height }, PDF_SLICE_HEIGHT);
-              return { width: Math.round(box.width), height, slices, cut };
+              const { strips, quiet } = await captureStrips((clip) => tab.capture(clip), { ...box, height });
+              const last = quiet.at(-1);
+              // Past the limit, end on a quiet row rather than through a line.
+              if (cut && last !== undefined && last[0] > height - 600) height = Math.min(height, last[0] + 1);
+              return { width: Math.round(box.width), height, strips, quiet: quiet.filter(([start]) => start < height), cut };
             } finally { await tab.close(); }
           }
           tool ??= await openTab(active, tops);
@@ -144,18 +141,18 @@ export async function drawPdfPictures(items: readonly PdfDrawItem[], options: Dr
             : (files.set(`/file/${index}`, { type: item.attachment.mediaType.split(";", 1)[0]!.trim().toLowerCase(), body: source! }),
               await tool.evaluate<Box>(`monoPdfExport.image(${JSON.stringify(`/file/${index}`)})`));
           await tool.viewport(box.y + box.height);
-          return { width: Math.round(box.width), height: Math.round(box.height), slices: [{ bytes: await tool.capture(box), height: Math.round(box.height) }] };
+          return { width: Math.round(box.width), height: Math.round(box.height), strips: [{ bytes: await tool.capture(box), top: 0, height: Math.round(box.height) }] };
         })();
         // A page that outlives its limit fails with its browser; nothing waits for it.
         work.catch(() => undefined);
         const drawn = await Promise.race([work, limit]);
         if (drawn === undefined) { failed(item, "failed"); continue; }
-        const size = drawn.slices.reduce((sum, slice) => sum + slice.bytes.byteLength, 0);
-        const area = drawn.slices.reduce((sum, slice) => sum + pngPixels(slice.bytes), 0);
+        const size = drawn.strips.reduce((sum, strip) => sum + strip.bytes.byteLength, 0);
+        const area = drawn.strips.reduce((sum, strip) => sum + pngPixels(strip.bytes), 0);
         if (size > bytes || area > pixels) { failed(item, "limit"); continue; }
         bytes -= size; pixels -= area;
-        pictures.push({ key: item.key, kind: item.kind, width: drawn.width, height: drawn.height, slices: drawn.slices,
-          ...(drawn.cut ? { cut: true } : {}) });
+        pictures.push({ key: item.key, kind: item.kind, width: drawn.width, height: drawn.height, strips: drawn.strips,
+          ...("quiet" in drawn ? { quiet: drawn.quiet } : {}), ...("cut" in drawn && drawn.cut ? { cut: true } : {}) });
       } catch (error) {
         options.signal.throwIfAborted();
         // A page that never finishes takes its browser with it; the next item starts a fresh one.
@@ -188,8 +185,9 @@ async function loadSite(staticDir: string, theme: WebTheme): Promise<Site | null
     if (entry === undefined) return null;
     const page = "<!doctype html><html lang=\"en\" data-console-theme=\"" + theme + "\"><head><meta charset=\"utf-8\">"
       + styles.map((href) => `<link rel="stylesheet" href="${href}">`).join("")
-      + "<style>html,body{height:auto!important;min-height:0!important;margin:0!important;padding:0!important;"
-      + "overflow:visible!important;display:block!important;background:var(--panel)!important}</style>"
+      // White paper: behind a transparent page, and as the diagram renderer's panel.
+      + "<style>:root{--panel:#ffffff!important}html,body{height:auto!important;min-height:0!important;margin:0!important;"
+      + "padding:0!important;overflow:visible!important;display:block!important;background:#ffffff!important}</style>"
       + `<script type="module" src="/assets/diagram/${entry}"></script></head><body></body></html>`;
     return { root, page };
   } catch { return null; }
@@ -352,64 +350,45 @@ const pngPixels = (bytes: Uint8Array): number => {
 };
 
 /**
- * Cuts a tall box into slices of at most `max` CSS px. Each cut goes in the
- * middle of the lowest quiet band (rows of one colour) in the lower 40% of the
- * slice; with none there, at `max`.
+ * A tall box as PNG strips of `PDF_LIMITS.stripHeight` CSS px, each reaching
+ * `PDF_STRIP_OVERLAP` into the next, and the quiet runs of the whole box,
+ * where the PDF may break it.
  */
-export async function sliceCapture(capture: (clip: Box) => Promise<Buffer>, box: Box, max: number): Promise<PdfPictureSlice[]> {
+export async function captureStrips(capture: (clip: Box) => Promise<Buffer>, box: Box, stripHeight: number = PDF_LIMITS.stripHeight): Promise<{
+  strips: PdfPictureStrip[]; quiet: PdfQuietRun[];
+}> {
   const height = Math.round(box.height);
-  const slices: PdfPictureSlice[] = [];
-  let y = 0;
-  while (height - y > max) {
-    const from = y + Math.floor(max * 0.6);
-    const band = await capture({ x: box.x, y: box.y + from, width: box.width, height: y + max - from });
-    const quiet = quietRow(band, PDF_DRAW_SCALE);
-    const end = quiet === undefined ? y + max : from + quiet;
-    slices.push({ bytes: await capture({ x: box.x, y: box.y + y, width: box.width, height: end - y }), height: end - y });
-    y = end;
+  const strips: PdfPictureStrip[] = [];
+  const flags = new Uint8Array(height);
+  for (let top = 0; top < height; top += stripHeight) {
+    const own = Math.min(stripHeight, height - top);
+    const tall = Math.min(own + PDF_STRIP_OVERLAP, height - top);
+    const bytes = await capture({ x: box.x, y: box.y + top, width: box.width, height: tall });
+    strips.push({ bytes, top, height: tall });
+    const rows = quietRows(bytes, PDF_DRAW_SCALE);
+    if (rows !== undefined) flags.set(rows.subarray(0, own), top);
   }
-  slices.push({ bytes: await capture({ x: box.x, y: box.y + y, width: box.width, height: height - y }), height: height - y });
-  return slices;
+  return { strips, quiet: quietRuns(flags) };
+}
+
+/** Runs of at least `minimum` quiet rows, `[start, end)`. */
+export function quietRuns(flags: Uint8Array, minimum = 4): PdfQuietRun[] {
+  const runs: PdfQuietRun[] = [];
+  let start = -1;
+  for (let row = 0; row <= flags.length; row++) {
+    if (row < flags.length && flags[row] === 1) { if (start < 0) start = row; continue; }
+    if (start >= 0 && row - start >= minimum) runs.push([start, row]);
+    start = -1;
+  }
+  return runs;
 }
 
 /**
- * Where to cut a band: the middle of its lowest run of at least four quiet CSS
- * rows (rows of one colour, in every device row), or undefined. The band's
- * first and last rows are never a cut.
+ * For each CSS row of an 8-bit, non-interlaced PNG screenshot, 1 when every
+ * one of its `scale` device rows is a single colour. Rows are unfiltered one
+ * at a time, so a tall strip never needs its whole bitmap in memory.
  */
-export function quietRow(png: Buffer, scale: number): number | undefined {
-  const image = decodePng(png);
-  if (image === undefined) return undefined;
-  const { width, height, channels, pixels } = image;
-  const stride = width * channels;
-  const quietDevice = (row: number): boolean => {
-    const start = row * stride;
-    for (let x = channels; x < stride; x += channels) {
-      for (let c = 0; c < Math.min(channels, 3); c++) {
-        if (Math.abs(pixels[start + x + c]! - pixels[start + c]!) > 4) return false;
-      }
-    }
-    return true;
-  };
-  const rows = Math.floor(height / scale);
-  const quiet = (row: number): boolean => {
-    for (let device = row * scale; device < (row + 1) * scale; device++) if (!quietDevice(device)) return false;
-    return true;
-  };
-  let end = -1;
-  for (let row = rows - 1; row >= 0; row--) {
-    if (quiet(row)) {
-      if (end < 0) end = row + 1;
-      continue;
-    }
-    if (end >= 0 && end - (row + 1) >= 4) return Math.max(1, Math.min(rows - 1, Math.floor((row + 1 + end) / 2)));
-    end = -1;
-  }
-  return end >= 4 ? Math.max(1, Math.min(rows - 1, Math.floor(end / 2))) : undefined;
-}
-
-/** 8-bit, non-interlaced grey, RGB, grey-alpha or RGBA PNG to its pixels; undefined for anything else. */
-export function decodePng(data: Buffer): { width: number; height: number; channels: number; pixels: Buffer } | undefined {
+export function quietRows(data: Buffer, scale: number): Uint8Array | undefined {
   if (data.length < 33 || !data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return undefined;
   let width = 0; let height = 0; let channels = 0;
   const compressed: Buffer[] = [];
@@ -425,20 +404,21 @@ export function decodePng(data: Buffer): { width: number; height: number; channe
     } else if (type === "IDAT") compressed.push(chunk);
     offset += size + 12;
   }
-  if (width === 0 || height === 0 || channels === 0 || width * height > PDF_LIMITS.imagePixels) return undefined;
+  if (width === 0 || height === 0 || channels === 0 || width * height > PDF_LIMITS.drawnImagePixels) return undefined;
   const stride = width * channels;
   let raw: Buffer;
   try { raw = inflateSync(Buffer.concat(compressed), { maxOutputLength: (stride + 1) * height }); } catch { return undefined; }
   if (raw.length < (stride + 1) * height) return undefined;
-  const pixels = Buffer.alloc(stride * height);
+  let previous = Buffer.alloc(stride);
+  let current = Buffer.alloc(stride);
+  const rows = new Uint8Array(Math.floor(height / scale)).fill(1);
   for (let y = 0; y < height; y++) {
     const filter = raw[y * (stride + 1)]!;
     const input = y * (stride + 1) + 1;
-    const output = y * stride;
     for (let x = 0; x < stride; x++) {
-      const left = x >= channels ? pixels[output + x - channels]! : 0;
-      const up = y > 0 ? pixels[output - stride + x]! : 0;
-      const corner = y > 0 && x >= channels ? pixels[output - stride + x - channels]! : 0;
+      const left = x >= channels ? current[x - channels]! : 0;
+      const up = previous[x]!;
+      const corner = x >= channels ? previous[x - channels]! : 0;
       let predicted: number;
       switch (filter) {
         case 0: predicted = 0; break;
@@ -453,8 +433,17 @@ export function decodePng(data: Buffer): { width: number; height: number; channe
         }
         default: return undefined;
       }
-      pixels[output + x] = (raw[input + x]! + predicted) & 0xff;
+      current[x] = (raw[input + x]! + predicted) & 0xff;
     }
+    const row = Math.floor(y / scale);
+    if (row < rows.length && rows[row] === 1) {
+      for (let x = channels; x < stride; x += channels) {
+        let same = true;
+        for (let c = 0; c < Math.min(channels, 3); c++) if (Math.abs(current[x + c]! - current[c]!) > 4) { same = false; break; }
+        if (!same) { rows[row] = 0; break; }
+      }
+    }
+    [previous, current] = [current, previous];
   }
-  return { width, height, channels, pixels };
+  return rows;
 }

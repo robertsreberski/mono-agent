@@ -11,6 +11,8 @@ declare module "@vitest/browser/context" {
       readonly bytes: number;
       readonly pages: number;
       readonly pictures: readonly string[];
+      readonly imageObjects: number;
+      readonly corners: readonly (readonly number[])[];
       readonly chartPixels: number;
       readonly text: string;
       readonly leaked: readonly string[];
@@ -36,25 +38,33 @@ async function webp(): Promise<number[]> {
 describe("PDF export with an installed browser", () => {
   // @mono-agent/web: VITE_DIAGRAM_SERVER=1 pnpm run test:browser -- PdfExportVisuals
   it.skipIf(import.meta.env.VITE_DIAGRAM_SERVER !== "1" || server.browser !== "chromium")(
-    "draws a script-drawn page, a diagram, an SVG and a WebP, names a page that never finishes, and leaves nothing running",
+    "draws a script-drawn page, a diagram, an SVG, a 6,000 px page, a ticking page and a WebP on white, names a page that never finishes, and leaves nothing running",
     async () => {
       const result = await commands.checkPdfExportVisuals(await webp());
       expect(result.status).toBe(200);
       expect(result.contentType).toBe("application/pdf");
-      // The page (640 CSS px at 2x), the diagram, the SVG and the WebP, in the answer's order.
-      expect(result.pictures).toHaveLength(4);
+      // The chart page (640 CSS px at 2x), the diagram, the SVG, the tall page in three
+      // strips of at most 3,000 CSS px, the ticking page and the WebP: each strip one image object.
+      expect(result.imageObjects).toBe(8);
       expect(result.pictures[0]).toMatch(/^1280x\d+$/u);
+      // The whole tall page is there: no cut, nothing lost.
+      expect(result.text).not.toContain("the rest of this page");
+      expect(result.pictures).toContain(`1280x${2 * (3_000 + 2)}`);
+      // White paper behind a transparent page and as the diagram's panel.
+      expect(result.corners).toEqual([[255, 255, 255], [255, 255, 255]]);
       // The page's script drew its bars in the console's accent.
       expect(result.chartPixels).toBeGreaterThan(10_000);
-      for (const caption of ["Weekly visitors", "Watering plan", "Garden logo", "patch.webp"]) expect(result.text).toContain(caption);
+      for (const caption of ["Weekly visitors", "Watering plan", "Garden logo", "Every bed", "Ticking clock", "patch.webp"]) expect(result.text).toContain(caption);
+      // A page that never stops changing is taken as it is after 3 s, not lost.
+      expect(result.text).not.toContain("Ticking clock —");
       expect(result.text).toContain("[Page not drawn: Stuck page — it took too long to draw]");
       expect(result.text).not.toMatch(/Check\s+soil/u);
       expect(result.leaked).toEqual([]);
       expect(result.leftAfterExport).toEqual([]);
       expect(result.leftAfterCancel).toEqual([]);
       expect(result.cancelledStatus).toBe("AbortError");
-      // One item's share of time (10 s) for the stuck page, and little else.
-      expect(result.milliseconds).toBeLessThan(25_000);
+      // One item's share of time (10 s) for the stuck page, 3 s for the ticking one, and little else.
+      expect(result.milliseconds).toBeLessThan(30_000);
     },
     90_000,
   );

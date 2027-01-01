@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PDF_LIMITS, pdfConversation, pdfDrawPlan, type PdfAttachment, type PdfDrawItem } from "../pdf-model.js";
 import type { PdfBrowser, PdfBrowserEvent } from "../pdf-browser.js";
-import { decodePng, drawPdfPictures, PDF_DRAW_ORIGIN, PDF_SLICE_HEIGHT, quietRow, sliceCapture, visualDocument, type DrawPdfPicturesOptions } from "../pdf-visuals.js";
+import { captureStrips, drawPdfPictures, PDF_DRAW_ORIGIN, PDF_STRIP_OVERLAP, quietRows, quietRuns, visualDocument, type DrawPdfPicturesOptions } from "../pdf-visuals.js";
 import type { WebMessage, WebMessagePart } from "../contracts.js";
 import { stripedPng } from "./pdf-test-helpers.js";
 
@@ -42,24 +42,16 @@ describe("what the export draws", () => {
 });
 
 describe("tall pages", () => {
-  it("decodes the PNG filters a screenshot uses", () => {
+  it("finds the quiet rows of a screenshot through the PNG filters it uses", () => {
     for (const filter of [0, 1]) {
-      const decoded = decodePng(stripedPng(6, 4, (row) => row === 2, filter));
-      expect(decoded).toMatchObject({ width: 6, height: 4, channels: 3 });
-      expect([...decoded!.pixels.subarray(2 * 18, 2 * 18 + 6)]).toEqual([245, 245, 245, 30, 30, 30]);
+      // Device rows at 2x: CSS row 1 has content in its second device row only.
+      expect([...quietRows(stripedPng(6, 8, (row) => row === 3, filter), 2)!]).toEqual([1, 0, 1, 1]);
     }
-    expect(decodePng(Buffer.from("not a png"))).toBeUndefined();
+    expect(quietRows(Buffer.from("not a png"), 2)).toBeUndefined();
+    expect(quietRuns(Uint8Array.from([1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1]))).toEqual([[0, 4], [8, 13]]);
   });
 
-  it("cuts in the middle of the lowest quiet band, never at the band's edge", () => {
-    // Device rows at 2x: text to CSS row 30, quiet 30-40, text 40-58, and a
-    // quiet run of two rows at the edge, too short to count.
-    const band = stripedPng(8, 120, (row) => row < 60 || (row >= 80 && row < 116));
-    expect(quietRow(band, 2)).toBe(35);
-    expect(quietRow(stripedPng(8, 40, () => true), 2)).toBeUndefined();
-  });
-
-  it("continues a tall page in slices no taller than a PDF page, cutting on quiet rows, and never drops a row", async () => {
+  it("captures a tall page in overlapping strips and keeps the quiet runs of the whole page", async () => {
     // Content every 100 CSS px, with quiet 20 px gaps between.
     const busy = (cssRow: number): boolean => cssRow % 100 < 80;
     const clips: Array<{ y: number; height: number }> = [];
@@ -67,16 +59,13 @@ describe("tall pages", () => {
       clips.push({ y: clip.y, height: clip.height });
       return stripedPng(clip.width * 2, clip.height * 2, (row) => busy(clip.y + Math.floor(row / 2)));
     };
-    const slices = await sliceCapture(capture, { x: 0, y: 0, width: 10, height: 2600 }, PDF_SLICE_HEIGHT);
-    expect(slices.reduce((sum, slice) => sum + slice.height, 0)).toBe(2600);
-    expect(slices.every((slice) => slice.height <= PDF_SLICE_HEIGHT)).toBe(true);
-    // Each cut lies in a gap (rows 80-99 of a hundred), not through content.
-    let top = 0;
-    for (const slice of slices.slice(0, -1)) { top += slice.height; expect(top % 100).toBeGreaterThanOrEqual(80); }
-    expect(slices).toHaveLength(3);
-    // A page with no quiet row at all is cut at the limit.
-    const solid = await sliceCapture(async (clip) => stripedPng(clip.width * 2, clip.height * 2, () => true), { x: 0, y: 0, width: 10, height: 2000 }, PDF_SLICE_HEIGHT);
-    expect(solid.map((slice) => slice.height)).toEqual([PDF_SLICE_HEIGHT, PDF_SLICE_HEIGHT, 2000 - 2 * PDF_SLICE_HEIGHT]);
+    const { strips, quiet } = await captureStrips(capture, { x: 0, y: 0, width: 10, height: 2_550 }, 1_000);
+    expect(strips.map((strip) => [strip.top, strip.height])).toEqual([[0, 1_000 + PDF_STRIP_OVERLAP], [1_000, 1_000 + PDF_STRIP_OVERLAP], [2_000, 550]]);
+    expect(clips.map((clip) => clip.y)).toEqual([0, 1_000, 2_000]);
+    // One run per gap, across strip joins too; the last gap (2,480-2,500) included.
+    expect(quiet).toHaveLength(25);
+    expect(quiet[9]).toEqual([980, 1_000]);
+    expect(quiet.every(([start, end]) => start % 100 === 80 && end - start === 20)).toBe(true);
   });
 });
 
@@ -142,7 +131,7 @@ describe("drawing with a browser", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  it("draws pages, diagrams and images into PNG slices, in one browser it kills afterwards", async () => {
+  it("draws pages, diagrams and images into PNG strips, in one browser it kills afterwards", async () => {
     const browsers: FakeBrowser[] = [];
     const launch = vi.fn(async () => { const browser = new FakeBrowser(async (expression) => expression.startsWith("monoPdfExport.page") ? box
       : { x: 0, y: 0, width: 300, height: 100 }); browsers.push(browser); return browser; });
@@ -150,7 +139,7 @@ describe("drawing with a browser", () => {
     const pictures = await drawPdfPictures([page("a"), diagram(0), { key: "message:reply:logo", kind: "image", attachment: attachment("logo", "image/svg+xml") },
       { key: "message:reply:clip", kind: "image", attachment: attachment("clip", "image/gif") }],
       options({ launch, read: async (a) => { reads.push(a.id); return Buffer.from("<svg/>"); } }));
-    expect(pictures.map((p) => "slices" in p ? `${p.key} ${p.width}x${p.height} ${p.slices.length}` : p.failure)).toEqual([
+    expect(pictures.map((p) => "strips" in p ? `${p.key} ${p.width}x${p.height} ${p.strips.length}` : p.failure)).toEqual([
       "message:reply:a 640x200 1", "0:diagram:0 300x100 1", "message:reply:logo 300x100 1", "message:reply:clip 300x100 1",
     ]);
     expect(reads).toEqual(["a", "logo", "clip"]);

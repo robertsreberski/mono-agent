@@ -12,9 +12,13 @@ import { diagramErrorLine, diagramTheme, renderDiagram } from "./diagram-rendere
  * - An image (SVG, WebP, GIF): in an `<img>`, where an SVG runs no script and
  *   loads nothing, at its own size up to the column.
  * - An HTML page: in a sandboxed frame 640 px wide that starts 160 px tall and
- *   follows the heights the page reports, up to 4000 px, exactly as the
- *   console's frame does. Its `.mermaid` blocks are drawn as the console
- *   draws them.
+ *   follows the heights the page reports, as the console's frame does, but
+ *   to its full height (up to 16,000 px): paper does not scroll. Its
+ *   `.mermaid` blocks are drawn as the console draws them. A page whose
+ *   height never settles is taken as it is after `quietMs`.
+ *
+ * Everything sits on white paper: the server sets `--panel` to white, so a
+ * diagram's backdrop and its edge labels are white too.
  */
 
 interface Box { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
@@ -23,7 +27,7 @@ const WIDTH = 640;
 const DIAGRAM_MAX_HEIGHT = 560;
 const IMAGE_MAX_HEIGHT = 1500;
 const PAGE_START_HEIGHT = 160;
-const PAGE_MAX_HEIGHT = 4000;
+const PAGE_MAX_HEIGHT = 16_000;
 
 const stage = document.createElement("div");
 stage.style.cssText = `position:absolute;left:0;top:0;width:${WIDTH}px`;
@@ -58,8 +62,7 @@ async function diagram(code: string): Promise<Box> {
 
 async function image(url: string): Promise<Box> {
   stage.replaceChildren();
-  // Transparent parts show the paper.
-  stage.style.background = "#ffffff";
+  stage.style.background = "";
   const picture = new Image();
   picture.src = url;
   await picture.decode();
@@ -75,7 +78,7 @@ async function image(url: string): Promise<Box> {
   return boxOf(picture);
 }
 
-async function page(url: string, settleMs: number): Promise<Box & { readonly reported: number }> {
+async function page(url: string, settleMs: number, quietMs: number): Promise<Box & { readonly reported: number }> {
   stage.replaceChildren();
   stage.style.background = "";
   const view = document.createElement("iframe");
@@ -91,7 +94,7 @@ async function page(url: string, settleMs: number): Promise<Box & { readonly rep
     const data = event.data as { source?: unknown; type?: unknown; height?: unknown; id?: unknown; code?: unknown } | null;
     if (data === null || typeof data !== "object" || data.source !== "mono-visual") return;
     if (data.type === "size") {
-      // Past the guard the page scrolls inside its frame, as in the console.
+      // Past the limit the page scrolls inside its frame, as in the console past its guard.
       reported = Math.max(0, Math.ceil(Number(data.height) || 0));
       view.style.height = `${Math.min(PAGE_MAX_HEIGHT, reported)}px`;
       changed = performance.now();
@@ -113,8 +116,9 @@ async function page(url: string, settleMs: number): Promise<Box & { readonly rep
   stage.append(view);
   await loaded;
   const start = performance.now();
-  // Load, then quiet: no diagram pending and no new height for `settleMs`.
-  while (pending > 0 || performance.now() - Math.max(start, changed) < settleMs) await sleep(50);
+  // Load, then quiet: no diagram pending and no new height for `settleMs`;
+  // a page that keeps changing (a timer, an animation) is taken after `quietMs`.
+  while ((pending > 0 || performance.now() - Math.max(start, changed) < settleMs) && performance.now() - start < quietMs) await sleep(50);
   return { ...(await boxOf(view)), reported };
 }
 

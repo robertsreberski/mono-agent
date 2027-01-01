@@ -162,7 +162,8 @@ describe("PDF HTTP public boundary", () => {
       const task = getDocument({ data: new Uint8Array(await response.arrayBuffer()) }); const pdf = await task.promise;
       const text = (await (await pdf.getPage(1)).getTextContent()).items.map((item) => "str" in item ? item.str : "").join(" ");
       await task.destroy();
-      expect(text).toContain("[Page not drawn: Weekly visitors — drawing it needs Chrome, Chromium or Edge on the console's computer]");
+      expect(text).toContain("[Page not drawn: Weekly visitors]");
+      expect(text.split("needs Chrome, Chromium or Edge")).toHaveLength(2);
       expect(text).toMatch(/A\[Seeds\]/u);
     } finally { s.database.close(); }
   });

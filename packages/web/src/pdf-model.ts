@@ -14,11 +14,15 @@ export const PDF_LIMITS = Object.freeze({ rows: 2_000, sourceBytes: 32 * 1024 * 
   // Pictures drawn in a browser (HTML pages, Mermaid diagrams, SVG, WebP, GIF).
   // Their PNGs share `totalImageBytes` with PNG/JPEG files. An export with
   // something to draw gets `drawTimeoutMs` more than `timeoutMs`.
-  drawn: 20, drawnPixels: 96_000_000, drawTimeoutMs: 60_000, drawItemMs: 10_000, drawLaunchMs: 10_000,
+  // A page stays `drawQuietMs` at most waiting for its height to settle.
+  drawn: 20, drawnPixels: 200_000_000, drawTimeoutMs: 60_000, drawItemMs: 10_000, drawLaunchMs: 10_000, drawQuietMs: 3_000,
+  // One PNG strip of a drawing, at 2 device px per CSS px.
+  drawnImagePixels: 8_000_000,
   // CSS px, drawn at 2 device px each: the column a page is laid out in, the
-  // console's own height guard for a page, its tallest diagram, and the box an
-  // image is fitted into before it is drawn.
-  drawWidth: 640, pageHeight: 4_000, diagramHeight: 560, imageHeight: 1_500 });
+  // tallest page the PDF takes in full (paper is not a live frame, so well
+  // past the console's 4,000 px guard), the strip a page is captured in, the
+  // console's tallest diagram, and the box an image is fitted into.
+  drawWidth: 640, pageHeight: 16_000, stripHeight: 3_000, diagramHeight: 560, imageHeight: 1_500 });
 
 export function pdfTooLarge(): WebConsoleError {
   return new WebConsoleError("pdf_too_large", "This conversation exceeds the PDF export limits. Export a shorter conversation.", 413);
@@ -51,15 +55,22 @@ export interface PdfImage { readonly key: string; readonly bytes: Uint8Array }
 /** What a browser draws: an HTML page, a Mermaid diagram, or an SVG, WebP or GIF image. */
 export type PdfDrawKind = "page" | "diagram" | "image";
 export type PdfDrawFailure = "no-browser" | "failed" | "timeout" | "limit" | "unavailable";
-/** One PNG of a drawing, at most one PDF page tall; `height` in CSS px. */
-export interface PdfPictureSlice { readonly bytes: Uint8Array; readonly height: number }
 /**
- * A drawing as PNG slices, top to bottom, with its size in CSS px; or why
- * there is none. `cut` marks a page taller than `PDF_LIMITS.pageHeight`.
+ * One PNG of a drawing, placed `top` CSS px from the drawing's top and
+ * `height` CSS px tall. A strip may reach a little into the next one, which
+ * is drawn over it, so no seam shows.
+ */
+export interface PdfPictureStrip { readonly bytes: Uint8Array; readonly top: number; readonly height: number }
+/** A run of quiet rows (one colour across the drawing), `[start, end)` in CSS px: a page may break inside it. */
+export type PdfQuietRun = readonly [start: number, end: number];
+/**
+ * A drawing as PNG strips, top to bottom, with its size in CSS px, and for a
+ * page the quiet runs where it may break across PDF pages; or why there is
+ * none. `cut` marks a page taller than `PDF_LIMITS.pageHeight`.
  */
 export type PdfPicture =
   | { readonly key: string; readonly kind: PdfDrawKind; readonly width: number; readonly height: number;
-    readonly slices: readonly PdfPictureSlice[]; readonly cut?: boolean }
+    readonly strips: readonly PdfPictureStrip[]; readonly quiet?: readonly PdfQuietRun[]; readonly cut?: boolean }
   | { readonly key: string; readonly kind: PdfDrawKind; readonly failure: PdfDrawFailure };
 /** One thing to draw. Attachments carry their file; diagrams their Mermaid source. */
 export type PdfDrawItem =

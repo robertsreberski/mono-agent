@@ -16,8 +16,12 @@ export interface PdfExportVisualsCheck {
   readonly milliseconds: number;
   readonly bytes: number;
   readonly pages: number;
-  /** Width x height of every picture in the PDF, in order. */
+  /** Width x height of every picture drawn in the PDF, in order (a page across PDF pages once per piece). */
   readonly pictures: readonly string[];
+  /** Image objects in the file: each strip is embedded once. */
+  readonly imageObjects: number;
+  /** The top-left pixel of the first two pictures (the page, the diagram): the paper's white. */
+  readonly corners: readonly (readonly number[])[];
   /** Pixels of the console's Evergreen accent in the first picture: the bars the page's script drew. */
   readonly chartPixels: number;
   readonly text: string;
@@ -87,16 +91,25 @@ new Image().src = "${canaryUrl}/image";
 try { new WebSocket("${canaryUrl.replace("http", "ws")}/socket"); } catch {}
 </script>`;
     const loop = "<p>A page that never finishes</p><script>for (;;) {}</script>";
+    // A clock that never stops changing the page's height.
+    const ticking = "<p id=\"clock\">0</p><script>let tick = 0; setInterval(() => { tick += 1; "
+      + "document.getElementById(\"clock\").style.height = `${20 + (tick % 40)}px`; }, 40);</script>";
+    // About 6,000 px: more than the console's 4,000 px guard, all of it on paper.
+    const beds = Array.from({ length: 80 }, (_, index) => `<section style="padding:12px 0;border-bottom:1px solid #ddd"><b>Bed ${index + 1}</b>`
+      + "<p style=\"margin:4px 0\">Rows of fictional herbs.</p></section>").join("");
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90" viewBox="0 0 240 90"><rect width="240" height="90" rx="10" fill="#e7f1ec"/>`
       + `<circle cx="45" cy="45" r="28" fill="#24725f"/><image href="${canaryUrl}/svg" width="8" height="8"/></svg>`;
     const files = [
       { id: "chart", name: "visitors.html", type: "text/html", bytes: Buffer.from(chart) },
       { id: "loop", name: "loop.html", type: "text/html", bytes: Buffer.from(loop) },
       { id: "logo", name: "logo.svg", type: "image/svg+xml", bytes: Buffer.from(svg) },
+      { id: "beds", name: "beds.html", type: "text/html", bytes: Buffer.from(beds) },
+      { id: "clock", name: "clock.html", type: "text/html", bytes: Buffer.from(ticking) },
       { id: "patch", name: "patch.webp", type: "image/webp", bytes: Buffer.from(webp) },
     ];
     const text = "Here is the fictional garden.\n\n![Weekly visitors](reply-part:chart)\n\n```mermaid\nflowchart LR\n  accTitle: Watering plan\n"
-      + "  A[Check soil] --> B{Dry?}\n  B -->|Yes| C[Water beds]\n```\n\n![Garden logo](reply-part:logo)\n\n![Stuck page](reply-part:loop)\n\nThat is all.";
+      + "  A[Check soil] --> B{Dry?}\n  B -->|Yes| C[Water beds]\n```\n\n![Garden logo](reply-part:logo)\n\n![Every bed](reply-part:beds)\n\n"
+      + "![Ticking clock](reply-part:clock)\n\n![Stuck page](reply-part:loop)\n\nThat is all.";
     const database = new DatabaseSync(join(server.stateDir, "state.sqlite"));
     try {
       const now = "2030-01-02T12:00:00.000Z";
@@ -117,6 +130,7 @@ try { new WebSocket("${canaryUrl.replace("http", "ws")}/socket"); } catch {}
     const milliseconds = Math.round(performance.now() - started);
     const leftAfterExport = await left();
     const pictures: string[] = [];
+    const corners: number[][] = [];
     let chartPixels = -1;
     let pdfText = "";
     const task = getDocument({ data: bytes.slice() });
@@ -127,9 +141,12 @@ try { new WebSocket("${canaryUrl.replace("http", "ws")}/socket"); } catch {}
         const operators = await page.getOperatorList();
         for (const [index, op] of operators.fnArray.entries()) {
           if (op !== OPS.paintImageXObject) continue;
+          // A strip drawn on two PDF pages is one shared object: PDF.js keeps it with the document's objects.
+          const id = operators.argsArray[index]![0] as string;
           const image = await new Promise<{ width: number; height: number; data: Uint8ClampedArray }>((resolve) =>
-            page.objs.get(operators.argsArray[index]![0] as string, resolve));
+            (id.startsWith("g_") ? page.commonObjs : page.objs).get(id, resolve));
           pictures.push(`${image.width}x${image.height}`);
+          if (corners.length < 2) corners.push([...image.data.subarray(0, 3)]);
           if (chartPixels < 0) {
             // #24725f, the Evergreen accent the page read from the console's colours.
             const step = image.data.length / (image.width * image.height);
@@ -157,7 +174,8 @@ try { new WebSocket("${canaryUrl.replace("http", "ws")}/socket"); } catch {}
     }
     return {
       browser: browser.split("/").pop()!, status: response.status, contentType: response.headers.get("content-type"), milliseconds,
-      bytes: bytes.length, pages: pdf.numPages, pictures, chartPixels, text: pdfText, leaked, leftAfterExport, leftAfterCancel, cancelledStatus,
+      bytes: bytes.length, pages: pdf.numPages, pictures, corners, chartPixels,
+      imageObjects: Buffer.from(bytes).toString("latin1").match(/\/Subtype \/Image/gu)?.length ?? 0, text: pdfText, leaked, leftAfterExport, leftAfterCancel, cancelledStatus,
     } satisfies PdfExportVisualsCheck;
   } finally {
     await server?.stop();

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PDF_LIMITS, pdfConversation, pdfExportDate, pdfFilename, pdfImagePixels, type PdfPicture } from "../pdf-model.js";
-import { boundedPng, renderPdf } from "../pdf-renderer.js";
+import { boundedPng, pdfDrawingPieces, renderPdf } from "../pdf-renderer.js";
 import { renderPdfWorker } from "../pdf-worker-client.js";
 import type { WebMessage, WebMessagePart } from "../contracts.js";
 import { fakeProcessJob } from "./helpers.js";
@@ -340,7 +340,7 @@ describe("drawn pages, diagrams and images", () => {
   const diagramSource = "flowchart LR\n  accTitle: Watering plan\n  A[Check soil] --> B[Water]";
   const answer = `Before the chart.\n\n![Weekly visitors](reply-part:chart)\n\nBetween.\n\n\`\`\`mermaid\n${diagramSource}\n\`\`\`\n\nThe logo ![Garden logo](reply-part:logo) inline.\n\nAfter everything.`;
   const model = pdfConversation("Drawn", at, [message([text(answer), ...drawnFiles])]);
-  const slice = (width: number, height: number) => ({ bytes: stripedPng(width * 2, height * 2, () => false), height });
+  const slice = (width: number, height: number, top = 0) => ({ bytes: stripedPng(width * 2, height * 2, () => false), top, height });
   /** Drawn images, with their top edge from the page's top (PDFKit draws in top-down space). */
   const images = async (bytes: Uint8Array): Promise<Array<{ page: number; width: number; height: number; top: number }>> => {
     const task = getDocument({ data: Uint8Array.from(bytes) }); const document = await task.promise;
@@ -360,10 +360,10 @@ describe("drawn pages, diagrams and images", () => {
 
   it("places each where the answer puts it, captioned with its title, and draws gathered images after the text", async () => {
     const pictures: PdfPicture[] = [
-      { key: "message:reply:chart", kind: "page", width: 640, height: 200, slices: [slice(640, 200)] },
-      { key: "0:diagram:0", kind: "diagram", width: 320, height: 120, slices: [slice(320, 120)] },
-      { key: "message:reply:logo", kind: "image", width: 200, height: 80, slices: [slice(200, 80)] },
-      { key: "message:reply:photo", kind: "image", width: 300, height: 120, slices: [slice(300, 120)] },
+      { key: "message:reply:chart", kind: "page", width: 640, height: 200, strips: [slice(640, 200)] },
+      { key: "0:diagram:0", kind: "diagram", width: 320, height: 120, strips: [slice(320, 120)] },
+      { key: "message:reply:logo", kind: "image", width: 200, height: 80, strips: [slice(200, 80)] },
+      { key: "message:reply:photo", kind: "image", width: 300, height: 120, strips: [slice(300, 120)] },
     ];
     const bytes = await renderPdfWorker(model, [], new AbortController().signal, undefined, pictures);
     const extracted = await pdfText(bytes);
@@ -391,34 +391,91 @@ describe("drawn pages, diagrams and images", () => {
       ]));
       expect(extracted).toMatch(/Check\s+soil/u);
       expect(extracted).toContain({
-        "no-browser": "[Page not drawn: Weekly visitors — drawing it needs Chrome, Chromium or Edge on the console's computer]",
+        "no-browser": "[Page not drawn: Weekly visitors]",
         timeout: "[Page not drawn: Weekly visitors — it took too long to draw]",
         failed: "[Page not drawn: Weekly visitors — it could not be drawn]",
         limit: "[Page not drawn: Weekly visitors — the export's limit for drawn pictures was reached]",
         unavailable: "[Page unavailable: Weekly visitors]",
       }[failure]);
       expect(extracted).toContain(failure === "unavailable" ? "[Image unavailable: Garden logo]" : "[Image not drawn: Garden logo");
+      // Without a browser the reason is said once, under the export date, and only then.
+      const reason = "Pages, diagrams and images are not drawn: that needs Chrome, Chromium or Edge on the console's computer.";
+      expect(extracted.split(reason)).toHaveLength(failure === "no-browser" ? 2 : 1);
+      if (failure === "no-browser") {
+        expect(extracted.indexOf("Exported")).toBeLessThan(extracted.indexOf(reason));
+        expect(extracted.indexOf(reason)).toBeLessThan(extracted.indexOf("Before the chart."));
+        expect(extracted).toContain("[Image not drawn: Garden logo]");
+      }
     }
+    expect(await pdfText(await renderPdf(model))).not.toContain("needs Chrome");
     // A corrupt drawing is named too, never drawn half.
-    const corrupt = await pdfText(await renderPdf(model, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 10, slices: [{ bytes: Buffer.from("not a png"), height: 10 }] }]));
+    const corrupt = await pdfText(await renderPdf(model, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 10, strips: [{ bytes: Buffer.from("not a png"), top: 0, height: 10 }] }]));
     expect(corrupt).toContain("[Page not drawn: Weekly visitors — it could not be drawn]");
   });
 
-  it("continues a tall page on the next PDF pages at full width, never shrunk, and says where it stops", async () => {
+  it("starts a tall page in the space left, breaks it on quiet rows where each PDF page ends, and embeds each strip once", async () => {
     const tall = pdfConversation("Tall", at, [message([text("Intro line.\n\n![Every bed](reply-part:chart)\n\nAfter the page."), drawnFiles[0]!])]);
-    const heights = [950, 950, 940, 900, 260];
-    const bytes = await renderPdf(tall, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 4_000, cut: true,
-      slices: heights.map((height) => slice(640, height)) }]);
+    // 2,500 CSS px in two strips that overlap by 2 px; a quiet gap every 100 px.
+    const quiet = Array.from({ length: 25 }, (_, index) => [index * 100 + 80, index * 100 + 100] as const);
+    const bytes = await renderPdf(tall, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 2_500, quiet,
+      strips: [slice(640, 1_502, 0), slice(640, 1_000, 1_500)] }]);
     const drawn = await images(bytes);
     const columnScale = (595.28 - 96) / 640;
-    expect(drawn.map((image) => Math.round(image.height))).toEqual(heights.map((height) => Math.round(height * columnScale)));
+    // The first part is on the first PDF page, under the intro: no half-empty page.
+    expect(drawn[0]!.page).toBe(1);
+    expect(drawn[0]!.top).toBeGreaterThan(100);
     expect(drawn.every((image) => Math.abs(image.width - 640 * columnScale) < 0.01)).toBe(true);
-    // Each full slice starts its own page, at the top margin.
-    expect(new Set(drawn.slice(0, 4).map((image) => image.page)).size).toBe(4);
-    expect(drawn.slice(1).every((image) => Math.abs(image.top - 48) < 0.01)).toBe(true);
+    // Each strip is one image object in the file, however many pieces draw it.
+    expect(bytes.toString("latin1").match(/\/Subtype \/Image/gu)).toHaveLength(2);
+    expect(new Set(drawn.map((image) => image.page)).size).toBeGreaterThanOrEqual(3);
     const extracted = await pdfText(bytes);
-    expect(extracted).toContain("Shown to 4,000 px, as the console shows it; the rest of this page is not in the PDF.");
-    expect(extracted.indexOf("the rest of this page")).toBeLessThan(extracted.indexOf("Every bed"));
+    expect(extracted).not.toContain("the rest of this page");
+    expect(extracted.indexOf("Intro line.")).toBeLessThan(extracted.indexOf("Every bed"));
     expect(extracted.indexOf("Every bed")).toBeLessThan(extracted.indexOf("After the page."));
+  });
+
+  it("chooses each break in the middle of the lowest quiet run that fits, and a new page only when little is left", () => {
+    const scale = 0.78; const pageSpace = 745.89;
+    const quiet = Array.from({ length: 40 }, (_, index) => [index * 100 + 80, index * 100 + 100] as const);
+    const pieces = pdfDrawingPieces({ total: 4_000, scale, quiet, space: 400, pageSpace, tail: 20, flows: true });
+    // Starts here: 400 pt hold 512 CSS px, so the break is in the gap at 480-500.
+    expect(pieces[0]).toEqual({ from: 0, to: 490, newPage: false });
+    for (const piece of pieces.slice(1)) {
+      expect(piece.newPage).toBe(true);
+      expect((piece.to - piece.from) * scale).toBeLessThanOrEqual(pageSpace);
+    }
+    for (const piece of pieces.slice(0, -1)) expect(piece.to % 100).toBe(90);
+    expect(pieces.at(-1)!.to).toBe(4_000);
+    // Less than a fifth of a page left: the page starts on the next one.
+    expect(pdfDrawingPieces({ total: 4_000, scale, quiet, space: 100, pageSpace, tail: 20, flows: true })[0]!.newPage).toBe(true);
+    // No quiet run in the space left: next page; none on a whole page: break where the paper ends.
+    expect(pdfDrawingPieces({ total: 4_000, scale, quiet: [], space: 500, pageSpace, tail: 20, flows: true })[0])
+      .toEqual({ from: 0, to: Math.floor(pageSpace / scale), newPage: true });
+    // A drawing that fits a fresh page but not here moves there whole, like a picture.
+    expect(pdfDrawingPieces({ total: 900, scale, quiet, space: 300, pageSpace, tail: 20, flows: true })).toEqual([{ from: 0, to: 900, newPage: true }]);
+    expect(pdfDrawingPieces({ total: 500, scale, quiet, space: 300, pageSpace, tail: 20, flows: false })).toEqual([{ from: 0, to: 500, newPage: true }]);
+    expect(pdfDrawingPieces({ total: 200, scale, quiet, space: 300, pageSpace, tail: 20, flows: true })).toEqual([{ from: 0, to: 200, newPage: false }]);
+  });
+
+  it("says where a page past 16,000 px stops", async () => {
+    const tall = pdfConversation("Tall", at, [message([text("![Every bed](reply-part:chart)"), drawnFiles[0]!])]);
+    const extracted = await pdfText(await renderPdf(tall, [], [{ key: "message:reply:chart", kind: "page", width: 640, height: 1_200, cut: true,
+      quiet: [[580, 600]], strips: [slice(640, 1_200)] }]));
+    expect(extracted).toContain("Shown to its first 16,000 px; the rest of this page is not in the PDF.");
+    expect(extracted.indexOf("the rest of this page")).toBeLessThan(extracted.indexOf("Every bed"));
+  });
+
+  it("keeps the usual gap between words and a picture in the same paragraph", async () => {
+    const words = pdfConversation("Gap", at, [message([text("The logo: ![Garden logo](reply-part:logo)"), drawnFiles[1]!])]);
+    const bytes = await renderPdf(words, [], [{ key: "message:reply:logo", kind: "image", width: 200, height: 80, strips: [slice(200, 80)] }]);
+    const task = getDocument({ data: Uint8Array.from(bytes) }); const document = await task.promise;
+    try {
+      const page = await document.getPage(1); const height = page.getViewport({ scale: 1 }).height;
+      const label = (await page.getTextContent()).items.find((item) => "str" in item && item.str.startsWith("The logo"));
+      const bottomOfWords = height - (label && "transform" in label ? label.transform[5] as number : 0);
+      const [picture] = await images(bytes);
+      // Baseline to picture: at least the 0.6-line gap pictures get from text elsewhere.
+      expect(picture!.top - bottomOfWords).toBeGreaterThanOrEqual(8);
+    } finally { await task.destroy(); }
   });
 });
