@@ -1,12 +1,10 @@
 import type {
   AgentReplyAttachmentPart,
   AgentReplyArtifactStream,
-  AgentResponder,
 } from "@mono-agent/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import { TelegramReplyFileDelivery } from "../reply-files.js";
-import type { TelegramMessageSender } from "../types.js";
 
 const part: AgentReplyAttachmentPart = {
   type: "attachment",
@@ -28,9 +26,7 @@ function artifact(): AgentReplyArtifactStream {
 function fixture() {
   const openReplyArtifact = vi.fn(async () => artifact());
   const sendDocument = vi.fn(async () => ({ message_id: 99, date: 0, chat: { id: 42, type: "private" } }));
-  const sender = { sendDocument } as unknown as TelegramMessageSender;
-  const responder = { openReplyArtifact } as Pick<AgentResponder, "openReplyArtifact">;
-  const delivery = new TelegramReplyFileDelivery(sender, responder);
+  const delivery = new TelegramReplyFileDelivery({ sendMessage: vi.fn(), sendDocument }, { openReplyArtifact });
   const target = {
     conversationId: "telegram:42",
     chatId: 42,
@@ -59,6 +55,19 @@ describe("Telegram native reply files", () => {
       allow_sending_without_reply: true,
       disable_notification: true,
     }, undefined);
+  });
+
+  it("keeps all parts in the original message when sendDocument is unavailable", async () => {
+    const { target, openReplyArtifact } = fixture();
+    const sendMessage = vi.fn();
+    const delivery = new TelegramReplyFileDelivery({ sendMessage }, { openReplyArtifact });
+    const stream = { finish: vi.fn(), dismissTransient: vi.fn() };
+
+    await delivery.deliverAnswer(stream, { text: "Answer", parts: [part] }, target, "interactive");
+
+    expect(stream.finish).toHaveBeenCalledExactlyOnceWith("Answer", { parts: [part] });
+    expect(openReplyArtifact).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("preserves textual fallback when sendDocument fails", async () => {

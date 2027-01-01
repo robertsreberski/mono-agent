@@ -2293,18 +2293,12 @@ export function createTelegramBot(options: CreateTelegramBotOptions): TelegramBo
       }
 
       try {
-        await stream.stopActivity();
-        const remainingParts = await replyFiles.deliver(response.parts, {
+        await replyFiles.deliverAnswer(stream, response, {
           conversationId: request.conversationId,
-          chatId,
-          ...(target.messageThreadId === undefined ? {} : { messageThreadId: target.messageThreadId }),
+          ...target,
           replyToMessageId: message.message_id,
           signal: controller.signal,
-        });
-        await stream.finish(
-          response.text,
-          remainingParts === undefined ? undefined : { parts: remainingParts },
-        );
+        }, "interactive");
         reactionOutcome = "done";
       } catch (error) {
         if (controller.signal.aborted || isAgentResponseCancelledError(error)) {
@@ -2421,15 +2415,12 @@ export function createTelegramBot(options: CreateTelegramBotOptions): TelegramBo
         return { delivered: false, reason: "agent produced no answer" };
       }
       try {
-        await stream.stopActivity();
-        const remainingParts = await replyFiles.deliver(response.parts, {
+        await replyFiles.deliverAnswer(stream, response, {
           conversationId,
-          chatId: target.chatId,
-          ...(target.messageThreadId === undefined ? {} : { messageThreadId: target.messageThreadId }),
+          ...target,
           silent,
           signal: controller.signal,
-        });
-        await stream.finish(answer, remainingParts === undefined ? undefined : { parts: remainingParts });
+        }, "proactive");
       } catch (error) {
         if (controller.signal.aborted || isAgentResponseCancelledError(error)) {
           return { delivered: false, reason: "cancelled" };

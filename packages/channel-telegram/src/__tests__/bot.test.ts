@@ -7,12 +7,14 @@ import { join } from "node:path";
 import {
   AgentResponseCancelledError,
   isChannelUserCancelReason,
+  type AgentReplyArtifactOpenRequest,
   type AgentReplyAttachmentPart,
+  type AgentResponse,
   type AgentLiveInputRequest,
   type AgentLiveInputSettlement,
   type ChannelAskSnapshot,
 } from "@mono-agent/contracts";
-import { Bot } from "grammy";
+import { Bot, type InputFile } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentRequest, AgentResponder, TelegramAdapterLogger } from "../adapter.js";
@@ -629,46 +631,195 @@ function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void
   return { promise, resolve };
 }
 
+const generatedReplyFiles = ["report.txt", "notes.txt"].map<AgentReplyAttachmentPart>((name, index) => {
+  const digit = String(index + 1);
+  return {
+    type: "attachment",
+    id: `reply-file-${digit}`,
+    reference: { scheme: "mono-agent-artifact", id: `11111111-1111-4111-8111-11111111111${digit}` },
+    name,
+    mediaType: "text/plain",
+    sizeBytes: 5,
+    integrityId: `sha256:${digit.repeat(64)}`,
+  };
+});
+
+function generatedReplyResponder(response: AgentResponse = { text: "Answer", parts: generatedReplyFiles }) {
+  return {
+    async respond() { return response; },
+    openReplyArtifact: vi.fn(async ({ reference }: AgentReplyArtifactOpenRequest) => {
+      const attachment = generatedReplyFiles.find((part) => part.reference.id === reference.id);
+      if (attachment === undefined) throw new Error("Unexpected artifact reference.");
+      return {
+        attachment,
+        body: (async function* () { yield new TextEncoder().encode("hello"); })(),
+      };
+    }),
+  };
+}
+
+function replyDeliverySequence(calls: RecordedCall[]): unknown[] {
+  return calls
+    .filter((call) => ["sendMessage", "sendRichMessage", "sendDocument"].includes(call.method))
+    .map((call) => call.method === "sendDocument"
+      ? (call.payload.document as InputFile).filename
+      : callText(call));
+}
+
+const reportFallback = "⚠️ Attachment not delivered on this destination: report.txt (text/plain, 5 bytes).";
+const notesFallback = "⚠️ Attachment not delivered on this destination: notes.txt (text/plain, 5 bytes).";
+
 describe("createTelegramBot", () => {
-  it("delivers generated reply files after stopping typing and without adding fallback text", async () => {
+  it("sends the interactive answer before ordered files and reacts only after delivery", async () => {
     vi.useFakeTimers();
     try {
-      const attachment: AgentReplyAttachmentPart = {
-        type: "attachment",
-        id: "reply-file-1",
-        reference: { scheme: "mono-agent-artifact", id: "11111111-1111-4111-8111-111111111111" },
-        name: "report.txt",
-        mediaType: "text/plain",
-        sizeBytes: 5,
-        integrityId: `sha256:${"b".repeat(64)}`,
-      };
-      const responder: AgentResponder = {
-        async respond() { return { text: "Answer", parts: [attachment] }; },
-        async openReplyArtifact() {
-          // Final file preparation can be slow. Advancing past the refresh window
-          // must not resurrect typing once terminal delivery has begun.
-          await vi.advanceTimersByTimeAsync(4_000);
-          return {
-            attachment,
-            body: (async function* () { yield new TextEncoder().encode("hello"); })(),
-          };
+      const responder = generatedReplyResponder();
+      const { bot, calls } = buildTestBot({
+        responder: {
+          ...responder,
+          async openReplyArtifact(request) {
+            // Slow file preparation must not resurrect the typing heartbeat.
+            await vi.advanceTimersByTimeAsync(4_000);
+            return responder.openReplyArtifact(request);
+          },
         },
-      };
-      const { bot, calls } = buildTestBot({ responder });
+        reactions: { working: true, done: true, error: false },
+      });
 
       await bot.handleUpdate(textUpdate("hello"));
 
-      const document = calls.find((call) => call.method === "sendDocument");
-      expect(document?.payload).toMatchObject({
-        chat_id: 42,
-        reply_parameters: { message_id: 10, allow_sending_without_reply: true },
-      });
+      expect(replyDeliverySequence(calls)).toEqual(["Answer", "report.txt", "notes.txt"]);
+      for (const call of calls.filter((entry) => entry.method === "sendDocument")) {
+        expect(call.payload).toMatchObject({
+          chat_id: 42,
+          reply_parameters: { message_id: 10, allow_sending_without_reply: true },
+        });
+      }
       expect(calls.filter((call) => call.method === "sendChatAction")).toHaveLength(1);
-      expect(texts(calls, "sendMessage")).toEqual(["Answer"]);
-      expect(JSON.stringify(messageSendCalls(calls))).not.toContain("report.txt");
+      expect(calls.at(-1)?.method).toBe("setMessageReaction");
+      expect(reactionEmojis(calls)).toEqual(["👀", "👍"]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sends the proactive answer before ordered files in the same silent topic", async () => {
+    const { controller, calls } = buildTestBot({ responder: generatedReplyResponder() });
+
+    await expect(controller.notify({ chatId: 42, messageThreadId: 77 }, "scheduled", { silent: true }))
+      .resolves.toEqual({ delivered: true });
+
+    expect(replyDeliverySequence(calls)).toEqual(["Answer", "report.txt", "notes.txt"]);
+    for (const call of calls.filter((entry) => ["sendRichMessage", "sendDocument"].includes(entry.method))) {
+      expect(call.payload).toMatchObject({ chat_id: 42, message_thread_id: 77, disable_notification: true });
+      expect(call.payload.reply_parameters).toBeUndefined();
+    }
+  });
+
+  it.each([false, true])("groups failed files into one best-effort follow-up (send fails: %s)", async (followUpFails) => {
+    const responder = generatedReplyResponder({
+      text: "Answer",
+      parts: [...generatedReplyFiles, { type: "restart_proposal", id: "restart-suggestion" }],
+    });
+    const warn = vi.fn();
+    const { controller, calls, failures } = buildTestBot({ responder, logger: { warn } });
+    failures.set("sendDocument", () => err(400, "Bad Request: cannot send document"));
+    if (followUpFails) failures.set("sendMessage", () => err(400, "Bad Request: cannot send message"));
+
+    await expect(controller.notify({ chatId: 42, messageThreadId: 77 }, "scheduled", { silent: true }))
+      .resolves.toEqual({ delivered: true });
+
+    expect(replyDeliverySequence(calls)).toEqual([
+      "Answer\n\n⚠️ Restart suggestion is available only in the web console; no restart was requested.",
+      "report.txt",
+      "notes.txt",
+      `${reportFallback}\n${notesFallback}`,
+    ]);
+    expect(calls.filter((call) => call.method === "sendMessage").map((call) => call.payload)).toEqual([
+      expect.objectContaining({ chat_id: 42, message_thread_id: 77, disable_notification: true }),
+    ]);
+    if (followUpFails) {
+      expect(warn).toHaveBeenCalledWith("Telegram reply file fallback message failed.", expect.any(Object));
+    } else {
+      expect(warn).not.toHaveBeenCalledWith("Telegram reply file fallback message failed.", expect.any(Object));
+    }
+  });
+
+  it.each(["interactive", "proactive"])("does not post placeholder text for a files-only %s answer", async (mode) => {
+    const responder = generatedReplyResponder({ parts: generatedReplyFiles });
+    const { bot, controller, calls, failures } = buildTestBot({ responder });
+
+    if (mode === "interactive") {
+      // A file failure is the only text needed, even without an introductory message.
+      failures.set("sendDocument", () => err(400, "Bad Request: cannot send document"));
+      await bot.handleUpdate(textUpdate("files"));
+      expect(replyDeliverySequence(calls)).toEqual(["report.txt", "notes.txt", `${reportFallback}\n${notesFallback}`]);
+    } else {
+      await expect(controller.notify(42, "files")).resolves.toEqual({ delivered: true });
+      expect(replyDeliverySequence(calls)).toEqual(["report.txt", "notes.txt"]);
+    }
+  });
+
+  it("keeps attachment warnings in the answer when the responder cannot open artifacts", async () => {
+    const { bot, calls } = buildTestBot({ responder: { respond: generatedReplyResponder().respond } });
+
+    await bot.handleUpdate(textUpdate("files"));
+
+    expect(replyDeliverySequence(calls)).toEqual([`Answer\n\n${reportFallback}\n${notesFallback}`]);
+  });
+
+  it.each(["interactive", "proactive"])("handles failed %s text delivery before deciding whether to upload", async (mode) => {
+    const error = vi.fn();
+    const { bot, controller, calls, failures } = buildTestBot({
+      responder: generatedReplyResponder(),
+      stream: { formatMarkdown: false },
+      reactions: { working: false, done: false, error: true },
+      logger: { error },
+    });
+    failures.set("sendMessage", () => err(403, "Forbidden: cannot send message"));
+
+    if (mode === "interactive") {
+      await bot.handleUpdate(textUpdate("files"));
+      expect(replyDeliverySequence(calls)).toEqual(["Answer", "Answer", "report.txt", "notes.txt"]);
+      expect(reactionEmojis(calls)).toEqual(["👎"]);
+      expect(error).toHaveBeenCalledWith("Telegram final delivery failed after a successful AI run.", expect.any(Object));
+    } else {
+      await expect(controller.notify(42, "files")).resolves.toEqual({ delivered: false, reason: "delivery failed" });
+      expect(replyDeliverySequence(calls)).toEqual(["Answer", "Answer"]);
+      expect(error).toHaveBeenCalledWith("Telegram proactive delivery failed after a successful AI run.", expect.any(Object));
+      failures.delete("sendMessage");
+      calls.length = 0;
+      await expect(controller.notify(42, "files")).resolves.toEqual({ delivered: true });
+      expect(replyDeliverySequence(calls)).toEqual(["Answer", "report.txt", "notes.txt"]);
+    }
+  });
+
+  it.each(["interactive", "proactive"])("stops a cancelled %s file batch after the text", async (mode) => {
+    const uploadStarted = createDeferred<void>();
+    const releaseUpload = createDeferred<void>();
+    const responder = generatedReplyResponder();
+    const { bot, controller, calls, failures } = buildTestBot({
+      responder,
+      reactions: { working: true, done: true, error: true },
+    });
+    failures.set("sendDocument", async () => {
+      uploadStarted.resolve();
+      await releaseUpload.promise;
+      return err(400, "Bad Request: cannot send document");
+    });
+
+    const outcome = mode === "interactive" ? bot.handleUpdate(textUpdate("files")) : controller.notify(42, "files");
+    await uploadStarted.promise;
+    try {
+      await bot.handleUpdate(commandUpdate("/cancel", { updateId: 2 }));
+    } finally {
+      releaseUpload.resolve();
+    }
+
+    await expect(outcome).resolves.toEqual(mode === "interactive" ? undefined : { delivered: false, reason: "cancelled" });
+    expect(replyDeliverySequence(calls)).toEqual(["Answer", "report.txt", "Cancelled."]);
+    expect(responder.openReplyArtifact).toHaveBeenCalledOnce();
+    expect(reactionEmojis(calls)).toEqual(mode === "interactive" ? ["👀", undefined] : []);
   });
 
   it("fails closed unless chats are explicitly allowed", () => {

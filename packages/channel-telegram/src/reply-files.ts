@@ -1,14 +1,19 @@
 import { createHash } from "node:crypto";
 
 import {
+  appendReplyPartFallback,
   assertMatchingReplyAttachment,
   collectExactReplyArtifactBytes,
+  isAgentResponseCancelledError,
   type AgentReplyAttachmentPart,
   type AgentReplyPart,
   type AgentResponder,
+  type AgentResponse,
 } from "@mono-agent/contracts";
 
-import type { TelegramMessageStreamLogger } from "./message-stream.js";
+import { telegramThreadParams } from "./conversation.js";
+import { redactTelegramErrorMessage } from "./log-redaction.js";
+import type { TelegramMessageStream, TelegramMessageStreamLogger } from "./message-stream.js";
 import type { TelegramChatId, TelegramMessageSender } from "./types.js";
 
 const CONFIRMED_DELIVERY_CACHE_MAX = 512;
@@ -29,10 +34,72 @@ export class TelegramReplyFileDelivery {
   private readonly inFlight = new Map<string, Promise<boolean>>();
 
   constructor(
-    private readonly sender: TelegramMessageSender,
+    private readonly sender: Pick<TelegramMessageSender, "sendMessage" | "sendDocument">,
     private readonly responder: Pick<AgentResponder, "openReplyArtifact">,
     private readonly logger?: TelegramMessageStreamLogger,
   ) {}
+
+  async deliverAnswer(
+    stream: Pick<TelegramMessageStream, "finish" | "dismissTransient">,
+    { text, parts = [] }: AgentResponse,
+    target: TelegramReplyFileTarget,
+    mode: "interactive" | "proactive",
+  ): Promise<void> {
+    const attachments = parts.filter((part) => part.type === "attachment");
+    if (
+      attachments.length === 0
+      || this.responder.openReplyArtifact === undefined
+      || this.sender.sendDocument === undefined
+    ) {
+      await stream.finish(text, { parts });
+      return;
+    }
+
+    const textParts = parts.filter((part) => part.type !== "attachment");
+    let textFailure: { error: unknown } | undefined;
+    try {
+      if ((text?.trim().length ?? 0) > 0 || textParts.length > 0) {
+        await stream.finish(text, { parts: textParts });
+      } else {
+        // finish() would post the empty-answer notice even for a files-only reply.
+        await stream.dismissTransient();
+      }
+    } catch (error) {
+      // Unlike an interactive reply, a proactive text failure must not get
+      // ahead of a retry by sending files without their introduction.
+      if (mode === "proactive" || target.signal?.aborted || isAgentResponseCancelledError(error)) {
+        throw error;
+      }
+      textFailure = { error };
+    }
+
+    target.signal?.throwIfAborted();
+    const remaining = await this.deliver(attachments, target);
+    target.signal?.throwIfAborted();
+    const fallback = appendReplyPartFallback(undefined, remaining);
+    if (fallback !== undefined) {
+      try {
+        await this.sender.sendMessage({
+          chat_id: target.chatId,
+          ...telegramThreadParams(target),
+          text: fallback,
+          ...(target.replyToMessageId === undefined ? {} : {
+            reply_to_message_id: target.replyToMessageId,
+            allow_sending_without_reply: true,
+          }),
+          ...(target.silent === undefined ? {} : { disable_notification: target.silent }),
+        }, target.signal === undefined ? undefined : { signal: target.signal });
+      } catch (error) {
+        if (!target.signal?.aborted) {
+          this.logger?.warn?.("Telegram reply file fallback message failed.", {
+            error: redactTelegramErrorMessage(error),
+          });
+        }
+      }
+    }
+    target.signal?.throwIfAborted();
+    if (textFailure !== undefined) throw textFailure.error;
+  }
 
   async deliver(
     parts: readonly AgentReplyPart[] | undefined,
@@ -41,7 +108,7 @@ export class TelegramReplyFileDelivery {
     if (parts === undefined || parts.length === 0) return parts;
     const remaining: AgentReplyPart[] = [];
     for (const part of parts) {
-      if (part.type !== "attachment" || !(await this.deliverAttachment(part, target))) {
+      if (part.type !== "attachment" || target.signal?.aborted || !(await this.deliverAttachment(part, target))) {
         remaining.push(part);
       }
     }
@@ -74,9 +141,9 @@ export class TelegramReplyFileDelivery {
         return true;
       })
       .catch(() => {
-        this.logger?.warn?.("Telegram reply file upload failed; textual fallback retained.", {
-          partId: part.id,
-        });
+        if (!target.signal?.aborted) {
+          this.logger?.warn?.("Telegram reply file upload failed.", { partId: part.id });
+        }
         return false;
       })
       .finally(() => {
@@ -102,6 +169,7 @@ export class TelegramReplyFileDelivery {
     });
     assertMatchingReplyAttachment(part, opened.attachment);
     const document = await collectExactReplyArtifactBytes(opened.body, part.sizeBytes, target.signal);
+    target.signal?.throwIfAborted();
     const requestOptions = target.signal === undefined ? undefined : { signal: target.signal };
     await sendDocument.call(
       this.sender,
