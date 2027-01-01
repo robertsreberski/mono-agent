@@ -85,7 +85,8 @@ To share an HTML visual, save a fragment or full page under the workspace and
 reference it in the answer, for example `![Latency by release](tmp/latency.html)`.
 Fragments get the console's visual kit; full pages keep their own styles and
 receive the console's colours and base defaults. Sound in a page starts after
-a tap and also plays on an iPhone in silent mode. The on-demand
+a tap and also plays on an iPhone in silent mode, and a page may keep the screen
+on with `navigator.wakeLock.request("screen")`. The on-demand
 [`mono-agent-visuals` skill](/context/skills/#skills-generated-with-every-agent)
 has examples you can copy.
 

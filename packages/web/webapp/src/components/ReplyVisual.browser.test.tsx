@@ -97,6 +97,7 @@ declare module "@vitest/browser/context" {
       readonly audioSession: boolean;
       readonly nativeResume: boolean;
       readonly out: string;
+      readonly wakeLock: boolean | null;
     }>;
     focusInsideReplyVisual(): Promise<{ readonly tag: string; readonly left: number; readonly right: number; readonly top: number; readonly padding: string }>;
   }
@@ -1036,7 +1037,7 @@ describe("closing review", () => {
   }, 30_000);
 });
 
-describe("sound", () => {
+describe("sound and the screen", () => {
   // A bell as agents write them: a subclass, options, a quiet oscillator.
   const BELL = [
     "<button type=\"button\" id=\"ring\">Ring</button> <button type=\"button\" id=\"stop\">Stop</button>",
@@ -1095,6 +1096,24 @@ describe("sound", () => {
       await commands.tapInReplyVisual("plain-bell", "Ring");
       await waitFor(async () => expect((await commands.visualSound("plain-bell")).out).toBe("true,true,true,running"), { timeout: 5_000 });
       expect((await commands.visualSound("plain-bell")).log).toEqual(["construct"]);
+    }
+  });
+
+  it("lets a page keep the screen on, in the answer and expanded", async () => {
+    const part = visualPart("screen-awake", COUNTER);
+    await commands.routeReplyVisuals({ pages: { [part.id]: COUNTER } });
+    show(reply(`![Timer](reply-part:${part.id})`, [part]));
+    await waitForReady(1);
+    screen.getByRole("button", { name: "Expand Timer" }).click();
+    const frames = await waitForReady(2);
+    for (const frame of frames) {
+      expect(frame.getAttribute("allow")).toBe("screen-wake-lock *");
+      // The sandbox stays exactly as it was.
+      expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    }
+    for (const nth of [0, 1]) {
+      const { wakeLock } = await commands.visualSound(part.id, nth);
+      if (wakeLock !== null) expect(wakeLock).toBe(true);
     }
   });
 });

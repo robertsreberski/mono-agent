@@ -358,6 +358,9 @@ export function VisualFrame({
           className={`reply-visual${status === "ready" ? "" : " is-waiting"}`}
           title={title}
           sandbox="allow-scripts"
+          // A page may keep the screen on. The sandboxed frame's origin is
+          // opaque: WebKit grants the lock only with `*`, Chrome either way.
+          allow="screen-wake-lock *"
           referrerPolicy="no-referrer"
           tabIndex={status === "ready" && controls ? 0 : -1}
           src={url}

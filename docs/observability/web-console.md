@@ -2346,7 +2346,7 @@ place stays a file row below the answer.
   `srcdoc` page gets the same colours and a height that fits its content. A
   `<pre class="mermaid">` block in the page is drawn by the console and
   returned as a picture.
-- **Sound.** Sound starts after a tap, as on any web page. On an
+- **Sound and the screen.** Sound starts after a tap, as on any web page. On an
   iPhone in silent mode Safari mutes Web Audio but not media, so when a page
   creates or resumes an `AudioContext` during a tap, the console's script first
   starts a silent looping `<audio>` in the same tap and the page's sound plays
@@ -2354,7 +2354,8 @@ place stays a file row below the answer.
   Web Audio; a later tap starts it again if the system paused it while the page
   still plays. It stops once none of the page's audio contexts is running. A
   page that leaves its context running keeps it, and other music on the phone
-  may stay paused until the page closes its context or is unloaded.
+  may stay paused until the page closes its context or is unloaded. A page may
+  keep the screen on with `navigator.wakeLock.request("screen")`.
 - **Expand** opens a second copy of the page in a dialog that scrolls; Escape
   (also from inside the page, unless the page uses it), the backdrop or Close
   closes it. In that wider sheet the kit's charts and bars take the full width
@@ -2400,7 +2401,9 @@ frame-ancestors 'self' <extension origins>`, `Connection-Allowlist: ()`,
 `Cache-Control: private, max-age=300`. `/content` keeps serving the same file as
 a download. The frame is `sandbox="allow-scripts"`, never with
 `allow-same-origin`, so the page cannot reach the console, its storage or its
-API, and the console accepts messages only from frames it created.
+API, and the console accepts messages only from frames it created. Its only
+permission is `allow="screen-wake-lock *"`: the sandboxed page has an opaque
+origin, and WebKit grants the lock only with `*`.
 
 **Risks we accept.**
 

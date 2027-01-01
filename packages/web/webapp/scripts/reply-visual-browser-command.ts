@@ -417,16 +417,20 @@ export interface VisualSoundReport {
   readonly nativeResume: boolean;
   /** What the page wrote into `#out`. */
   readonly out: string;
+  /** Whether the frame may keep the screen on, where the browser can say (`document.featurePolicy`). */
+  readonly wakeLock: boolean | null;
 }
 
 export const visualSound: BrowserCommand<[id: string, nth?: number]> = async (context, id, nth = 0) =>
   await visualFrame(context, id, nth).evaluate(`(() => {
     const record = window.__monoSound || { log: [], media: [] };
+    const policy = document.featurePolicy;
     return {
       log: [...record.log],
       paused: record.media.map((element) => element.paused),
       audioSession: "audioSession" in navigator,
       nativeResume: String(AudioContext.prototype.resume) === "function resume() { [native code] }",
       out: (document.getElementById("out") || {}).textContent || "",
+      wakeLock: policy && typeof policy.allowsFeature === "function" ? policy.allowsFeature("screen-wake-lock") : null,
     };
   })()`) as VisualSoundReport;

@@ -88,6 +88,7 @@ describe("managed project skills", () => {
     expect(visuals).toContain("Don't put a non-async module script before a classic `defer` script; embedding changes their run order.");
     expect(visuals).toContain("Use `flowchart TD` so flows read top-down");
     expect(visuals).toContain("Sound starts after a tap");
+    expect(visuals).toContain('navigator.wakeLock.request("screen")');
     const manifest = JSON.parse(await readFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "utf8"));
     expect(manifest.skills["mono-agent-visuals"].sha256).toBe(createHash("sha256").update(visuals).digest("hex"));
   });

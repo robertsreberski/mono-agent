@@ -15,9 +15,9 @@
 - Send Telegram answers before their files and list failed uploads in a
   follow-up, split into multiple messages if needed.
 - Let HTML visuals in the web console play their sound on an iPhone in silent
-  mode. A page that starts Web Audio in a tap gets a silent media element in
-  Safari alongside it, paused again once none of its audio runs; other
-  browsers are unchanged.
+  mode, and keep the screen on with `navigator.wakeLock`. A page that starts
+  Web Audio in a tap gets a silent media element in Safari alongside it,
+  paused again once none of its audio runs; other browsers are unchanged.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

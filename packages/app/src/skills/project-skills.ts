@@ -139,7 +139,7 @@ version: ${PROJECT_SKILL_VERSION}
 
 5. **Design for 320 to 816px.** Three stats need \`--min: 96px\`. Use at most eight x labels, direct series labels, and 44px tap targets. Let the page be as tall as its content; avoid \`100vh\`.
 6. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
-7. **Make the first state the answer.** Let taps reveal detail, not the main result. Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler.
+7. **Make the first state the answer.** Let taps reveal detail, not the main result. Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
 8. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units. Pair colour with text or patterns.
 9. **Give Mermaid an \`accTitle\`.** Use \`flowchart TD\` so flows read top-down; wide left-to-right flows are unreadable on a phone. Use a subgraph to highlight a node, not node styles. In top-level HTML, use \`<pre class="mermaid">…</pre>\`.
 10. **Say the takeaway in your reply.** “Search latency doubled after the release” stands alone. Don't repeat every number.

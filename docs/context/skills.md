@@ -53,7 +53,8 @@ web actions does not itself disable skill disclosure.
 
 Bundle `2.3.0` adds the visuals guide without changing the existing memory
 or browser skill contents; `2.4.0` changes only the visuals guide (sound after
-a tap). Upgrading binaries alone doesn't change an existing agent. Check
+a tap, keeping the screen on). Upgrading binaries alone doesn't change an
+existing agent. Check
 managed drift in its folder and review before explicitly updating as shown
 below. Do this before rerunning init against an older incomplete bundle.
 The project updater does not edit your selections, custom skill roots, tool
