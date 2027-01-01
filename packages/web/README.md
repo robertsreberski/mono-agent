@@ -471,16 +471,22 @@ is stopped; remote image URLs and local paths are never fetched. Unsupported,
 expired, offline, corrupt or over-budget files get named placeholders.
 
 HTML pages, Mermaid diagrams, SVG, WebP and GIF are drawn where the answer places
-them, as the console first shows them in its light scheme and its theme: a page
-640 CSS px wide, following its reported height up to the console's 4,000 px
-guard; a diagram in the console's renderer and colours, up to 560 px tall; an
-image at its own size. Each picture has a small muted caption: the reference's
+them, as the console first shows them in its light scheme and its theme, on
+white paper: a page 640 CSS px wide and as tall as it reports, up to 16,000 px
+(paper does not scroll, so past the console's 4,000 px frame); a diagram in the
+console's renderer and colours, up to 560 px tall; an image at its own size. A
+page's own fills and cards stay. Each picture has a small muted caption: the reference's
 label, or the file name when there is none (a diagram's own title). SVG, WebP and
 GIF gathered below an answer follow its text as pictures; an HTML page gathered
 there stays a named file, as in the console. PDFs, audio and other files stay
-names. A page taller than a PDF page continues on the next ones at full width,
-broken on a quiet row where one exists; past 4,000 px the PDF says the rest is
-not included. Text stays selectable; the pictures are images.
+names. A drawing that fits on one PDF page is kept whole, on the next page when
+the rest of this one is too short. A taller page starts in the space that is
+left and is broken where each PDF page ends, on a quiet row (one colour across
+the page) where one exists, at full width and never shrunk; a new PDF page comes
+first only when less than about a fifth of a page is left or no quiet row fits
+there. Past 16,000 px the PDF says the rest is not included. A page whose height
+keeps changing (a timer, an animation) is taken as it is after 3 seconds. Text
+stays selectable; the pictures are images.
 
 The drawing uses a browser already installed on the console's computer (Google
 Chrome, Chromium or Microsoft Edge, in the usual macOS and Linux places); nothing
@@ -494,8 +500,9 @@ and the console's own built assets; DNS, proxied connections and WebRTC are
 refused. Each item has 10 seconds; a page that does not finish in time, or one
 that cannot be drawn, is a named line (for example `[Page not drawn: Weekly
 visitors — it took too long to draw]`) and the export still succeeds. Without a
-browser each page or image is named the same way and each diagram stays its
-code.
+browser the reason is said once, under the export date, each page or image is a
+short named line (`[Page not drawn: Weekly visitors]`) and each diagram stays
+its code.
 
 Exports are bounded: 2,000 stored rows / 32 MiB source JSON, 2 MiB message text /
 200,000 characters each for a message's text and its quote (separate limits),
@@ -505,7 +512,8 @@ deadline, with 60 seconds more when there is something to draw. Only one export
 runs at a time (retry if busy). Images are limited to 20 attempts, 5 MiB each /
 20 MiB total, 4 megapixels each / 16 megapixels total. At most 20 pages,
 diagrams and images are drawn, from files of 5 MiB or less; their PNGs share
-the 20 MiB image budget and are limited to 96 megapixels together.
+the 20 MiB image budget and are limited to 200 megapixels together, enough for
+one 16,000 px page and several ordinary ones.
 Oversized conversations fail explicitly rather than exporting a truncated tail.
 No export is stored on the service; the generated download remains in browser
 memory until dismissed or navigation. No configuration is needed. The existing
