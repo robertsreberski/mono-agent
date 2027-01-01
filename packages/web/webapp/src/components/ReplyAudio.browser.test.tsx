@@ -13,6 +13,7 @@ import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
 import { reportPdf } from "../test/pdf-fixtures";
 import { syntheticAudio } from "../test/synthetic-audio";
+import { createThreadCache } from "../thread-cache";
 import type { MessagePart, WebMessage } from "../types";
 import { clearReplyImageBlobs } from "./reply-image-cache";
 import { ReplyAccessProvider } from "./reply-access";
@@ -79,6 +80,8 @@ const idFor = (index: number) => `7d2a1c3e-4b5f-4a6d-9e8c-10293a4b${String(index
 const files = new Map<string, { readonly bytes: Uint8Array; readonly integrityId: string }>();
 /** Paths that answer a `fetch` with an error instead: its status and code, or a broken connection. */
 const failing = new Map<string, { readonly status: number; readonly code: string } | "offline">();
+/** Paths whose answer to a `fetch` waits until it is let go. */
+const held = new Map<string, Promise<void>>();
 const requests: string[] = [];
 type Route = { seconds: number; status?: number; junk?: boolean; delayMs?: number };
 const routes: Record<string, Route> = {};
@@ -173,12 +176,14 @@ beforeEach(() => {
   refreshAttachment.mockClear();
   files.clear();
   failing.clear();
+  held.clear();
   requests.length = 0;
   for (const path of Object.keys(routes)) delete routes[path];
   vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, window.location.href);
     if (!url.pathname.startsWith("/api/v1/")) return await realFetch(input, init);
     requests.push(url.pathname);
+    await held.get(url.pathname);
     const file = files.get(url.pathname);
     // Asking for access again is answered as the file itself is.
     const failure = failing.get(url.pathname.replace(/\/access$/u, "/content"))
@@ -252,6 +257,8 @@ describe.skipIf(!shots)("pictures of the player", () => {
 });
 
 const play = (row: HTMLElement) => within(row).getByRole("button", { name: /^Play /u });
+/** What the lock screen is told is playing. */
+const title = () => navigator.mediaSession.metadata?.title;
 const pause = (row: HTMLElement) => within(row).getByRole("button", { name: /^Pause /u });
 const slider = (row: HTMLElement) => within(row).getByRole("slider");
 const sounding = async (row: HTMLElement) => {
@@ -478,6 +485,34 @@ describe("an audio file in a reply", () => {
     expect(await commands.replyAudioRequests()).toEqual([]);
   });
 
+  it("plays from a copy finished after the answer was on screen, with the agent gone", async () => {
+    await page.viewport(1440, 900);
+    const part = audioPart(0, 2, "chime.wav");
+    const { storedUrl, ...arrived } = part;
+    const answer = { ...reply(`![Door chime](reply-part:${part.id})`, [arrived]), seq: 4 };
+    // The console holds the finished answer as it arrived: the copy is not made yet.
+    const cache = createThreadCache();
+    cache.upsertFull({ thread: thread("thread", "alpha"), messages: [question("Play me the chime."), answer] });
+    const view = await show(...cache.get("thread")!.messages);
+    const row = rowOf("chime.wav");
+    const element = media(row);
+    // The copy is finished. The console is told the message changed and reads
+    // it again: the same version, now with the copy's address. Then the agent stops.
+    expect(cache.upsertMessage("thread", { ...answer, parts: [answer.parts[0]!, { ...arrived, storedUrl: storedUrl! }] })).toBe(true);
+    failing.set(signedPath(part.id), { status: 503, code: "reply_attachment_unavailable" });
+    messages = cache.get("thread")!.messages;
+    view.rerender(<Harness />);
+    // The same row, still at rest, with nothing asked for.
+    expect(media(rowOf("chime.wav"))).toBe(element);
+    expect(await commands.replyAudioRequests()).toEqual([]);
+    await userEvent.click(play(row));
+    await sounding(row);
+    // One press, from the console's own copy: the agent was never asked.
+    expect(new URL(element.src).pathname).toBe(storedPath(part.id));
+    expect(requests).toEqual([]);
+    expect(within(row).getByRole("status")).toHaveClass("sr-only");
+  });
+
   it("reads the bytes when the copy cannot be played by its address", async () => {
     await page.viewport(1440, 900);
     const part = audioPart(0, 2, "chime.wav", { route: { status: 409 } });
@@ -517,9 +552,15 @@ describe("an audio file in a reply", () => {
     const part = audioPart(0, 2, "voice.amr", { stored: false, mediaType: "audio/amr" });
     await show(question("Play me the memo."), reply(`![Voice memo](reply-part:${part.id})`, [part]));
     const row = rowOf("voice.amr");
-    await userEvent.click(play(row));
+    const status = within(row).getByRole("status");
+    play(row).focus();
+    await userEvent.keyboard("{Enter}");
     const plain = await screen.findByRole("region", { name: "File attachment: voice.amr" });
     expect(within(plain).getByText("This browser can’t play this audio. Download it to listen.")).toHaveClass("file-note");
+    // Said by the status that was there all along, so it is announced as a change.
+    expect(within(plain).getByRole("status")).toBe(status);
+    // Play left the row while it had focus: focus went on to Download, not nowhere.
+    expect(within(plain).getByRole("button", { name: "Download voice.amr" })).toHaveFocus();
     expect(within(plain).queryByRole("button", { name: /^(Play|Pause) /u })).toBeNull();
     expect(plain.querySelector(".file-sheet.is-blank")).not.toBeNull();
     expect(within(plain).getByRole("button", { name: "Download voice.amr" })).toBeVisible();
@@ -606,6 +647,105 @@ describe("an audio file in a reply", () => {
     }
   });
 
+  it("does not let bytes that arrive late interrupt what was started after them", async () => {
+    await page.viewport(1440, 900);
+    const first = audioPart(0, 40, "morning.wav", { stored: false });
+    const second = audioPart(1, 40, "evening.wav");
+    let arrive!: () => void;
+    held.set(signedPath(first.id), new Promise((resolve) => { arrive = resolve; }));
+    const made = vi.spyOn(URL, "createObjectURL");
+    await show(question("Two talks, please."), reply(`![Morning talk](reply-part:${first.id})\n\n![Evening talk](reply-part:${second.id})`, [first, second]));
+    const [morning, evening] = [rowOf("morning.wav"), rowOf("evening.wav")];
+    await userEvent.click(play(morning));
+    expect(pause(morning)).toHaveAttribute("aria-busy", "true");
+    // The second is pressed while the first still waits for its bytes: the latest press wins.
+    await userEvent.click(play(evening));
+    await sounding(evening);
+    await waitFor(() => expect(play(morning)).toBeVisible());
+    expect(within(morning).queryByRole("slider")).toBeNull();
+    arrive();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(media(evening).paused).toBe(false);
+    expect(media(morning)).not.toHaveAttribute("src");
+    expect(media(morning).paused).toBe(true);
+    expect(made).not.toHaveBeenCalled();
+    // Pressed again, it reads its bytes anew and plays.
+    await userEvent.click(play(morning));
+    await sounding(morning);
+    expect(media(evening).paused).toBe(true);
+    expect(made).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes nothing of a read that was overtaken, pressed again and then left", async () => {
+    await page.viewport(1440, 900);
+    const first = audioPart(0, 40, "morning.wav", { stored: false });
+    const second = audioPart(1, 40, "evening.wav");
+    let arrive!: () => void;
+    held.set(signedPath(first.id), new Promise((resolve) => { arrive = resolve; }));
+    const made = vi.spyOn(URL, "createObjectURL");
+    const view = await show(question("Two talks, please."), reply(`![Morning talk](reply-part:${first.id})\n\n![Evening talk](reply-part:${second.id})`, [first, second]));
+    const [morning, evening] = [rowOf("morning.wav"), rowOf("evening.wav")];
+    const elements = [media(morning), media(evening)];
+    const started = vi.fn();
+    for (const element of elements) element.addEventListener("playing", started);
+    await userEvent.click(play(morning));
+    await userEvent.click(play(evening));
+    await sounding(evening);
+    await waitFor(() => expect(play(morning)).toBeVisible());
+    await userEvent.click(play(morning));
+    expect(pause(morning)).toHaveAttribute("aria-busy", "true");
+    // Two reads of the first are out now, and the conversation is left.
+    expect(requests.filter((path) => path === signedPath(first.id))).toHaveLength(2);
+    started.mockClear();
+    view.unmount();
+    arrive();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(made).not.toHaveBeenCalled();
+    expect(started).not.toHaveBeenCalled();
+    for (const element of elements) {
+      expect(element.paused).toBe(true);
+      expect(element).not.toHaveAttribute("src");
+    }
+  });
+
+  it("plays when pressed again after the address and the bytes both failed and the connection is back", async () => {
+    await page.viewport(1440, 900);
+    const part = audioPart(0, 2, "chime.wav", { route: { status: 503 } });
+    failing.set(storedPath(part.id), "offline");
+    failing.set(signedPath(part.id), "offline");
+    await show(question("Play me the chime."), reply(`![Door chime](reply-part:${part.id})`, [part]));
+    const row = rowOf("chime.wav");
+    await userEvent.click(play(row));
+    await within(row).findByText("This audio couldn’t be loaded. Check your connection and try again.");
+    expect(play(row)).toBeVisible();
+    // The source that failed is put down, not kept to fail again.
+    expect(media(row)).not.toHaveAttribute("src");
+    expect(media(row).error).toBeNull();
+    failing.clear();
+    routes[storedPath(part.id)] = { seconds: 2 };
+    await commands.routeReplyAudio(routes);
+    await userEvent.click(play(row));
+    await sounding(row);
+    expect(new URL(media(row).src).pathname).toBe(storedPath(part.id));
+    expect(within(row).queryByText(/couldn’t be loaded/u)).toBeNull();
+  });
+
+  it("is never left loading when the browser refuses to play: it can be pressed again", async () => {
+    await page.viewport(1440, 900);
+    const part = audioPart(0, 2, "chime.wav");
+    await show(question("Play me the chime."), reply(`![Door chime](reply-part:${part.id})`, [part]));
+    const row = rowOf("chime.wav");
+    const refuse = vi.spyOn(HTMLMediaElement.prototype, "play")
+      .mockRejectedValueOnce(new DOMException("The request is not allowed.", "NotAllowedError"));
+    await userEvent.click(play(row));
+    await waitFor(() => expect(play(row)).toBeVisible());
+    expect(row.querySelector(".file-play")).not.toHaveClass("is-loading");
+    expect(within(row).queryByRole("slider")).toBeNull();
+    refuse.mockRestore();
+    await userEvent.click(play(row));
+    await sounding(row);
+  });
+
   it("stops when the conversation is left", async () => {
     await page.viewport(1440, 900);
     const part = audioPart(0, 40, "summary.wav");
@@ -619,13 +759,66 @@ describe("an audio file in a reply", () => {
     expect(element).not.toHaveAttribute("src");
   });
 
-  it("names what is playing for the lock screen", async () => {
+  it("names what is playing for the lock screen once it sounds, and takes the name back when it ends", async () => {
     await page.viewport(1440, 900);
-    const part = audioPart(0, 2, "chime.wav");
+    navigator.mediaSession.metadata = null;
+    const part = audioPart(0, 2, "chime.wav", { route: { delayMs: 1_200 } });
     await show(question("Play me the chime."), reply(`![Door chime](reply-part:${part.id})`, [part]));
-    await userEvent.click(play(rowOf("chime.wav")));
-    await sounding(rowOf("chime.wav"));
-    expect(navigator.mediaSession.metadata?.title).toBe("Door chime");
+    const row = rowOf("chime.wav");
+    await userEvent.click(play(row));
+    // Asked to play, and nothing to hear yet: nothing is named.
+    expect(pause(row)).toHaveAttribute("aria-busy", "true");
+    expect(title()).toBeUndefined();
+    await sounding(row);
+    expect(title()).toBe("Door chime");
+    // Paused, it is still the one to go on with.
+    await userEvent.click(pause(row));
+    expect(title()).toBe("Door chime");
+    await userEvent.click(play(row));
+    await waitFor(() => expect(metaOf(row)).toBeVisible(), { timeout: 8_000 });
+    expect(title()).toBeUndefined();
+  });
+
+  it("takes its name back when it is left or another sound takes over, and leaves another player's alone", async () => {
+    await page.viewport(1440, 900);
+    const first = audioPart(0, 40, "morning.wav");
+    const second = audioPart(1, 40, "evening.wav");
+    const view = await show(question("Two talks, please."), reply(`![Morning talk](reply-part:${first.id})`, [first]));
+    const morning = rowOf("morning.wav");
+    await userEvent.click(play(morning));
+    await sounding(morning);
+    expect(title()).toBe("Morning talk");
+    // A voice note starts: it is not named after the file it stopped.
+    const note = document.createElement("audio");
+    note.src = URL.createObjectURL(new Blob([syntheticAudio(40)], { type: "audio/wav" }));
+    document.body.append(note);
+    try {
+      await note.play();
+      await waitFor(() => expect(media(morning).paused).toBe(true));
+      expect(title()).toBeUndefined();
+      note.pause();
+      // Playing again, it is named again, and leaving the conversation takes the name with it.
+      await userEvent.click(play(morning));
+      await waitFor(() => expect(title()).toBe("Morning talk"));
+      view.unmount();
+      expect(title()).toBeUndefined();
+      // Two players, each in a transcript of its own: the one that is left does not take the other one's name.
+      const one = await show(question("Two talks, please."), reply(`![Morning talk](reply-part:${first.id})`, [first]));
+      await show(reply(`![Evening talk](reply-part:${second.id})`, [second]));
+      await userEvent.click(play(rowOf("morning.wav")));
+      await sounding(rowOf("morning.wav"));
+      const evening = rowOf("evening.wav");
+      await userEvent.click(play(evening));
+      await sounding(evening);
+      await waitFor(() => expect(title()).toBe("Evening talk"));
+      one.unmount();
+      expect(screen.queryByRole("region", { name: "Audio: morning.wav" })).toBeNull();
+      expect(title()).toBe("Evening talk");
+      expect(media(evening).paused).toBe(false);
+    } finally {
+      note.remove();
+      URL.revokeObjectURL(note.src);
+    }
   });
 
   it("stays the underlined title that downloads inside a sentence, and plays below an answer", async () => {

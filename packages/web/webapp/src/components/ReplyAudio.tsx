@@ -5,7 +5,7 @@ import { fileKind, fileSize } from "../file-labels";
 import type { MessagePart } from "../types";
 import { type DownloadState, FileDownloadAction, FileNote, FileRow } from "./FileRow";
 import { Icon } from "./Icon";
-import { attachmentDownloadFailure, replyDownload, ReplyFileNote, type ReplyFileAccess } from "./ReplyParts";
+import { attachmentDownloadFailure, replyDownload, type ReplyFileAccess } from "./ReplyParts";
 import { audioTime } from "./VoiceNote";
 
 type ReplyAttachmentPart = Extract<MessagePart, { readonly type: "attachment" }>;
@@ -18,9 +18,28 @@ const STEP_SECONDS = 5;
 /** The knob's width: the track keeps half of it free at each end. */
 const KNOB = 10;
 
-/** One sound at a time: whatever starts, every other audio on the page pauses, voice notes too. */
-const pauseTheOthers = (event: Event) => {
+/** The element whose title the lock screen and a headset show. */
+let named: HTMLAudioElement | undefined;
+/** Takes the title back, and only if it is still this element's. */
+const unname = (media: HTMLAudioElement | null | undefined) => {
+  if (media === null || media === undefined || named !== media) return;
+  named = undefined;
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
+};
+
+/**
+ * One sound at a time: whatever starts, every other audio on the page pauses,
+ * voice notes too, and a title that was another player's is no longer shown.
+ */
+const takeOver = (event: Event) => {
   for (const other of document.querySelectorAll("audio")) if (other !== event.target) other.pause();
+  if (named !== event.target) unname(named);
+};
+
+/** Puts down a source that failed, so the next attempt starts clean. */
+const dropSource = (media: HTMLAudioElement) => {
+  media.removeAttribute("src");
+  media.load();
 };
 
 /**
@@ -36,6 +55,7 @@ export function ReplyAudio({ part, title, file }: {
 }) {
   const label = title?.trim() || part.name;
   const audio = useRef<HTMLAudioElement>(null);
+  const row = useRef<HTMLElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const track = useRef<HTMLSpanElement>(null);
   /** The read of the bytes, and the Blob address made from them. */
@@ -50,47 +70,72 @@ export function ReplyAudio({ part, title, file }: {
 
   useEffect(() => {
     // The same listener for every player: the document holds it once.
-    document.addEventListener("play", pauseTheOthers, true);
+    document.addEventListener("play", takeOver, true);
     const media = audio.current;
     // Leaving the conversation stops the sound and whatever was still arriving.
     return () => {
       bytes.current?.controller.abort();
-      if (media?.getAttribute("src")) {
-        media.pause();
-        media.removeAttribute("src");
-        media.load();
-      }
+      unname(media);
+      media?.pause();
+      if (media?.getAttribute("src")) dropSource(media);
       if (bytes.current?.url !== undefined) URL.revokeObjectURL(bytes.current.url);
     };
   }, []);
 
-  /** Back to the plain row. The position leaves with its line: focus goes to Play, not nowhere. */
+  /**
+   * Back to the plain row: at the end, when a start is taken back, when
+   * another sound took over before this one had anything to play, or when it
+   * could not be loaded. Bytes still on their way are no longer wanted. The
+   * position leaves with its line: focus goes to Play, not nowhere.
+   */
   const rest = () => {
+    if (bytes.current?.url === undefined) {
+      bytes.current?.controller.abort();
+      bytes.current = undefined;
+    }
+    unname(audio.current);
     if (document.activeElement === track.current) button.current?.focus();
     setPhase("rest");
     setTime(0);
   };
 
+  /** This browser cannot play it. Play leaves the row: focus goes on to Download. */
+  const cannotPlay = () => {
+    if (document.activeElement === button.current) row.current?.querySelector<HTMLElement>(".file-action")?.focus();
+    unname(audio.current);
+    setUnplayable(true);
+  };
+
   /** The whole file as a Blob: there is no copy to point at, or pointing at it failed. */
   const playBytes = (media: HTMLAudioElement) => {
     if (media.canPlayType(part.mediaType) === "") {
-      setUnplayable(true);
+      cannotPlay();
       return;
     }
     const resumeAt = media.currentTime;
+    if (media.getAttribute("src")) {
+      // The address failed. It is put down, which also withdraws the request
+      // to play, so that is made again for what the bytes will bring.
+      dropSource(media);
+      void media.play().catch(() => undefined);
+    }
     const read = { controller: new AbortController(), url: undefined as string | undefined };
     bytes.current = read;
     setPhase("loading");
     void file.readBytes(read.controller.signal).then((blob) => {
-      if (read.controller.signal.aborted) return;
+      // Taken back, or overtaken by a later press or another sound: nothing is made of it.
+      if (read.controller.signal.aborted || bytes.current !== read) return;
+      // Still asked to play, unless something paused it meanwhile.
+      const wanted = !media.paused;
       read.url = URL.createObjectURL(new Blob([blob], { type: part.mediaType }));
       media.src = read.url;
       media.currentTime = resumeAt;
-      // The tap already asked this element to play. Where a platform wants a
-      // fresh one all the same, everything is here and the next tap is instant.
-      void media.play().catch(() => { if (media.error === null) setPhase("paused"); });
+      // Where a platform wants a fresh tap all the same, everything is here
+      // and the next one is instant.
+      if (!wanted) setPhase("paused");
+      else void media.play().catch(() => { if (media.error === null) setPhase("paused"); });
     }, (error: unknown) => {
-      if (read.controller.signal.aborted) return;
+      if (read.controller.signal.aborted || bytes.current !== read) return;
       bytes.current = undefined;
       // The tap's request to play is withdrawn with it.
       media.pause();
@@ -102,16 +147,32 @@ export function ReplyAudio({ part, title, file }: {
     });
   };
 
+  /**
+   * The source failed. Browsers say so to the element and to whoever asked it
+   * to play, in either order: the first is acted on, and by then the failed
+   * source is put down or the row has said it cannot be played.
+   */
+  const failed = () => {
+    const media = audio.current;
+    if (media === null || media.error === null || unplayable) return;
+    // Its own bytes would not play either: this browser cannot play it.
+    if (bytes.current !== undefined) cannotPlay();
+    // The copy could not be played by its address while it was wanted: once
+    // more from its bytes, which also tells a file that is gone from one this
+    // browser cannot play.
+    else if (!media.paused) playBytes(media);
+    else {
+      dropSource(media);
+      rest();
+    }
+  };
+
   const toggle = () => {
     const media = audio.current;
     if (media === null) return;
     if (phase === "playing" || phase === "loading") {
-      // Still reading the bytes: the tap is taken back.
-      if (bytes.current?.url === undefined) {
-        bytes.current?.controller.abort();
-        bytes.current = undefined;
-      }
       media.pause();
+      // Nothing had arrived: the tap is taken back.
       if (media.readyState === 0) rest();
       return;
     }
@@ -124,23 +185,18 @@ export function ReplyAudio({ part, title, file }: {
     }
     // On the tap itself, even with nothing to play yet: a phone lets an element
     // make sound only if a tap asked it to.
-    void media.play().catch(() => undefined);
+    void media.play().catch((error: unknown) => {
+      // A stop that was asked for is not a refusal.
+      if ((error as Error).name === "AbortError") return;
+      if (media.error !== null) failed();
+      // Refused, with no bytes on their way to try with: never left loading.
+      // It is at rest, or paused with what it has, and can be pressed again.
+      else if (bytes.current === undefined || bytes.current.url !== undefined) {
+        if (media.readyState === 0) rest();
+        else setPhase("paused");
+      }
+    });
     if (!media.getAttribute("src")) playBytes(media);
-  };
-
-  const failed = () => {
-    const media = audio.current;
-    if (media === null) return;
-    // Its own bytes would not play either: this browser cannot play it.
-    if (bytes.current !== undefined) setUnplayable(true);
-    // The copy could not be played by its address: once more from its bytes,
-    // which also tells a file that is gone from one this browser cannot play.
-    else if (phase === "loading" || phase === "playing") playBytes(media);
-    else {
-      media.removeAttribute("src");
-      media.load();
-      rest();
-    }
   };
 
   const seek = (seconds: number) => {
@@ -168,9 +224,14 @@ export function ReplyAudio({ part, title, file }: {
   const kind = fileKind(part.name, part.mediaType);
   const size = fileSize(part.sizeBytes);
   const sounding = phase === "playing" || phase === "loading";
+  const told: { readonly state: DownloadState; readonly status: string } = unplayable
+    ? { state: "error", status: "This browser can’t play this audio. Download it to listen." }
+    : problem !== undefined && file.downloadState === "idle" ? problem
+      : { state: file.downloadState, status: file.downloadStatus };
 
   return (
     <FileRow
+      ref={row}
       label={`${unplayable ? "File attachment" : "Audio"}: ${part.name}`}
       {...(unplayable ? {} : {
         sheet: (
@@ -238,20 +299,20 @@ export function ReplyAudio({ part, title, file }: {
       actions={<FileDownloadAction download={replyDownload(file)} name={part.name} />}
       note={(
         <>
-          {unplayable
-            ? <FileNote state="error">This browser can’t play this audio. Download it to listen.</FileNote>
-            : problem !== undefined && file.downloadState === "idle"
-              ? <FileNote state={problem.state}>{problem.status}</FileNote>
-              : <ReplyFileNote file={file} />}
+          {/* One status for every state, so what it says is announced as a change. */}
+          <FileNote state={told.state}>{told.status}</FileNote>
           <audio
             ref={audio}
             hidden
             preload="none"
-            onPlay={() => {
-              // The lock screen and a headset name what is playing.
-              if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: label });
+            onPlaying={(event) => {
+              // Sound, not only a wish for it: the lock screen and a headset name what is playing.
+              if ("mediaSession" in navigator) {
+                navigator.mediaSession.metadata = new MediaMetadata({ title: label });
+                named = event.currentTarget;
+              }
+              setPhase("playing");
             }}
-            onPlaying={() => setPhase("playing")}
             onWaiting={(event) => { if (!event.currentTarget.paused) setPhase("loading"); }}
             onPause={(event) => {
               // Played to its end, or stopped before anything arrived: at rest. Otherwise it keeps its place.
