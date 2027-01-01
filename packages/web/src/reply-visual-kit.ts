@@ -273,8 +273,12 @@ export const VISUAL_FRAME_JS = `(() => {
       clearTimeout(quiet);
       owed = owed || content === true;
       if (looks < (owed ? 2 : taken > 0 ? 1 : 0)) quiet = setTimeout(() => {
+        const arrival = owed;
         owed = false;
-        if (heldSince > 0 || measure() === innerHeight) return;
+        const height = measure();
+        // Shorter counts only for content that arrived: what is positioned
+        // outside the flow is no longer measured once it fits.
+        if (heldSince > 0 || height === innerHeight || (height < innerHeight && !arrival)) return;
         looks += 1;
         report();
       }, owed ? 50 : 500);
@@ -311,8 +315,11 @@ export const VISUAL_FRAME_JS = `(() => {
   // is the content's own change, whatever the frame does next.
   let started = false;
   const arrived = () => { if (started) check(true); };
+  // New elements and pictures count when they do not fit; a page that gets
+  // shorter is the resize observer's.
+  const added = () => { if (overflows()) arrived(); };
   // Pictures: their load does not bubble.
-  addEventListener("load", arrived, true);
+  addEventListener("load", added, true);
   const wholeDocument = (text) => {
     let at = 0;
     for (;;) {
@@ -335,9 +342,6 @@ export const VISUAL_FRAME_JS = `(() => {
     const page = frame.getAttribute("srcdoc");
     if (page === null || assigned.get(frame) === page) return;
     frame.setAttribute("data-mono-visual", "");
-    // Its height counts at once: a transition, even the 1 ms of reduced motion,
-    // would put it in the next frame and out of step with what is measured.
-    frame.style.setProperty("transition", "none", "important");
     // A new page starts from the starting height, like a top-level load.
     frame.style.removeProperty("height");
     // Already ours, as in a copy of an adopted frame: never wrapped twice.
@@ -364,7 +368,7 @@ export const VISUAL_FRAME_JS = `(() => {
         else for (const frame of node.querySelectorAll("iframe[srcdoc]")) adopt(frame);
       }
     }
-    if (changed) arrived();
+    if (changed) added();
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["srcdoc"] });
   const diagrams = new Map();
   addEventListener("message", (event) => {
@@ -390,6 +394,9 @@ export const VISUAL_FRAME_JS = `(() => {
       if (data.type === "size") {
         check();
         frame.style.height = Math.max(0, Number(data.height) || 0) + "px";
+        // At once: a transition, even the 1 ms of reduced motion, would put it
+        // in the next frame and out of step with what is measured.
+        for (const motion of frame.getAnimations()) if (motion.transitionProperty === "height") motion.finish();
         arrived();
       } else if (data.type === "escape") send({ type: "escape" });
     }

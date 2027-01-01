@@ -970,6 +970,22 @@ describe("pages of any height", () => {
     await expectWhole(least);
   }, 30_000);
 
+  // One page at a time: a browser pauses a frame that is off screen.
+  it.each([
+    ["a late chart outside the flow", "<!doctype html><style>body{margin:0}</style><h1>Sales</h1><script>setTimeout(() => { const chart = document.createElement(\"div\"); "
+      + "chart.style.cssText = \"position:absolute;top:100px;height:900px;width:50px\"; document.body.append(chart); }, 400); "
+      + "setTimeout(() => { const tip = document.createElement(\"div\"); tip.style.cssText = \"position:absolute;top:0;height:9px\"; document.body.append(tip); }, 2000);</script>"],
+    ["a nested page's own fade", "<!doctype html><style>body{margin:0}iframe{transition:opacity 200ms}</style><iframe srcdoc=\"<p>Preview</p>\"></iframe><script>const frame = document.querySelector(\"iframe\"); "
+      + "frame.addEventListener(\"transitionend\", (event) => { if (event.propertyName !== \"opacity\") return; const next = document.createElement(\"div\"); next.style.height = \"900px\"; document.body.append(next); }); "
+      + "setTimeout(() => { frame.style.opacity = \"0\"; }, 1000);</script>"],
+  ])("keeps %s", async (_, html) => {
+    await commands.routeReplyVisuals({ pages: { late: html } });
+    show(reply("![Late](reply-part:late)", [visualPart("late", html)]));
+    await waitForReady(1);
+    await new Promise((settle) => setTimeout(settle, 3_500));
+    expect(readyFrames()[0]!.clientHeight).toBeGreaterThan(899);
+  }, 20_000);
+
   it("does not let a clock stretch a page that fills its frame", async () => {
     const clock = (css: string, sections: string) => `<!doctype html><style>body{margin:0}${css}</style>${sections}<script>let tick = 0; const run = () => { tick += 1; `
       + "document.getElementById(\"clock\").textContent = tick; requestAnimationFrame(run); }; run(); setTimeout(() => { const legend = document.createElement(\"p\"); "
@@ -1153,12 +1169,14 @@ describe("sound and the screen", () => {
     expect(bell.paused).toEqual([false]);
     // No context running: it pauses. The next ring starts the same element again.
     await commands.tapInReplyVisual("sound-bell", "Stop");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).out).toBe("closed"), { timeout: 5_000 });
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]), { timeout: 5_000 });
     await commands.tapInReplyVisual("sound-bell", "Ring");
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([false]));
     bell = await commands.visualSound("sound-bell");
     expect(bell.log.filter((entry) => entry === QUIET)).toHaveLength(2);
     await commands.tapInReplyVisual("sound-bell", "Stop");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).out).toBe("closed"), { timeout: 5_000 });
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]), { timeout: 5_000 });
 
     // A page without Web Audio never touches the phone's audio.
