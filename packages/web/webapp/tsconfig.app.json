@@ -54,6 +54,7 @@
         "../src/managed-settings.ts",
         "../src/appearance-contract.ts",
         "../src/visual-palette.ts",
+        "../src/diagram-title.ts",
 
         "../../channel-operator/src/agent-settings.ts",
         "../../channel-operator/src/agent-settings-v2.ts",

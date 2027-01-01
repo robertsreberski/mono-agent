@@ -3,6 +3,7 @@ import { type ComponentProps, isValidElement, type ReactNode, useContext, useEff
 
 import { copyTextWithFallback } from "../clipboard";
 import { useDataMode } from "../data-mode";
+import { diagramTitle } from "../../../src/diagram-title.js";
 import { diagramErrorLine, diagramLoadFailed, diagramRendererCached, diagramTheme, renderDiagram } from "../diagram-renderer";
 import { Icon } from "./Icon";
 import { figureSize, rememberFigureSize } from "../figure-sizes";
@@ -36,12 +37,8 @@ export function mermaidSource(node: unknown): string | undefined {
   return textOf(code!).replace(/\n$/u, "");
 }
 
-/** The diagram's own title: `accTitle`, else a front-matter `title`. */
-export function diagramTitle(code: string): string {
-  const accessible = /^\s*accTitle\s*:\s*(.+?)\s*$/mu.exec(code)?.[1];
-  const front = /^\s*---\s*\n(?:.*\n)*?\s*title\s*:\s*(.+?)\s*\n(?:.*\n)*?\s*---/u.exec(code)?.[1];
-  return accessible ?? front?.replace(/^(["'])(.*)\1$/u, "$2") ?? "Diagram";
-}
+/** The diagram's own title, as the PDF export captions it too. */
+export { diagramTitle };
 
 const fileName = (title: string) =>
   (title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/gu, "").toLowerCase() || "diagram").slice(0, 80);

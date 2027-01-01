@@ -3,6 +3,7 @@
 import react from "@vitejs/plugin-react";
 import { pdfAssets } from "./pdf-assets";
 import { sharedSourceAliases } from "./shared-sources";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { configDefaults } from "vitest/config";
@@ -69,7 +70,15 @@ export default defineConfig({
     outDir: "dist",
     target: "es2022",
     rollupOptions: {
+      // The console, and the PDF export's drawing page (`src/pdf-export-page.ts`),
+      // which the server loads into a headless browser only. It sits with the
+      // diagram chunks, outside the precache.
+      input: {
+        index: fileURLToPath(new URL("./index.html", import.meta.url)),
+        "pdf-export": fileURLToPath(new URL("./src/pdf-export-page.ts", import.meta.url)),
+      },
       output: {
+        entryFileNames: (chunk) => chunk.name === "pdf-export" ? "assets/diagram/[name]-[hash].js" : "assets/[name]-[hash].js",
         // Mermaid and its lazily loaded diagram types, and pdf.js, apart from
         // the precached app.
         chunkFileNames: (chunk) => chunk.moduleIds.some((id) => DIAGRAM_MODULE.test(id))

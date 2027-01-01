@@ -199,8 +199,19 @@ export const pressEscapeInReplyVisual: BrowserCommand<[]> = async (context) => {
   const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
   const frame = frames.at(-1);
   if (frame === undefined) throw new Error("No visual frame");
-  await frame.locator("button").first().focus();
-  await context.page.keyboard.press("Escape");
+  // Focus crosses processes, so a key can still go to the frame that had it
+  // before. Press again only if this page never heard the key: one it heard
+  // and did not act on stays a failure of the test.
+  await frame.evaluate("window.escapeHeard = false; addEventListener('keydown', (event) => { if (event.key === 'Escape') window.escapeHeard = true; }, { capture: true, once: true })");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await frame.locator("button").first().focus();
+    await context.page.keyboard.press("Escape");
+    // A page that is gone was closed by the key.
+    const heard = await frame.waitForFunction("window.escapeHeard", undefined, { timeout: 1_000 })
+      .then(() => true, () => frame.isDetached());
+    if (heard) return;
+  }
+  throw new Error("The visual never received the Escape key.");
 };
 
 export interface VisualServerCheck {
