@@ -103,10 +103,10 @@ try {
     const loop = "<p>A page that never finishes</p><script>for (;;) {}</script>";
     // A clock that never stops changing the page's height.
     const ticking = "<p id=\"clock\">0</p><script>let tick = 0; setInterval(() => { tick += 1; "
-      + "document.getElementById(\"clock\").style.height = `${20 + (tick % 40)}px`; }, 40);</script>";
-    // Rows that keep arriving for two seconds: the last ones belong on paper too.
+      + "document.getElementById(\"clock\").style.height = `${20 + (tick % 40)}px`; }, 20);</script>";
+    // Rows that keep arriving for most of a second: the last ones belong on paper too.
     const arriving = "<div id=\"rows\"></div><script>let count = 0; const timer = setInterval(() => { count += 1; if (count === 34) clearInterval(timer); "
-      + "document.getElementById(\"rows\").insertAdjacentHTML(\"beforeend\", \"<div style='height:20px'>Row</div>\"); }, 60);</script>";
+      + "document.getElementById(\"rows\").insertAdjacentHTML(\"beforeend\", \"<div style='height:20px'>Row</div>\"); }, 20);</script>";
     // Its name is the page's own: a page that loses it says so, and is taller.
     const nested = `<iframe name="preview" srcdoc="${arriving.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe><script>addEventListener("load", () => { if (!document.querySelector("iframe[name=preview]")) document.body.append("Name lost"); });</script>`;
     // About 6,000 px, all of it on paper.

@@ -946,6 +946,10 @@ describe("pages of any height", () => {
     const [end] = await commands.reachEndOfReplyVisuals();
     expect(end!.viewport).toBeGreaterThan(least);
     expect(end!.scrollHeight - end!.viewport).toBe(0);
+    for (const inner of end!.nested) {
+      expect(inner.viewport).toBeGreaterThan(least);
+      expect(inner.scrollHeight - inner.viewport).toBe(0);
+    }
   }, { timeout: 15_000, interval: 250 });
   const tall = "<div style=\"height:9000px\">Tall</div><p id=\"end\">End</p>";
   // Longer than a run of steps the frame follows, as rows or an animation are.

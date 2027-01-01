@@ -210,6 +210,10 @@ export const VISUAL_FRAME_JS = `(() => {
   let held = 0;
   let quiet = 0;
   let caughtUp = false;
+  // Content arrived since the last look: nodes, a picture, a nested page's height, a diagram.
+  let touched = false;
+  // Such content met a move of the frame, and its height is not reported yet.
+  let owed = false;
   const overflows = () => root.scrollHeight > root.clientHeight + 1;
   const scrollWhenNeeded = () => { root.style.overflowY = settled || overflows() ? "auto" : ""; };
   const letGo = () => {
@@ -253,6 +257,8 @@ export const VISUAL_FRAME_JS = `(() => {
   const check = () => {
     const width = innerWidth;
     const viewport = innerHeight;
+    const fresh = touched;
+    touched = false;
     if (width === lastWidth && viewport !== lastViewport) {
       // The frame followed a report: the first height has settled.
       if (lastHeight >= 0) settled = true;
@@ -263,14 +269,17 @@ export const VISUAL_FRAME_JS = `(() => {
       lastHeight = measure();
       scrollWhenNeeded();
       if (viewport >= lastHeight) letGo();
-      // A growth in the same moment as the frame's move was taken for the
-      // frame's. After a run of growths, look once more when it is quiet.
+      // A growth in the same moment as the frame's move is taken for the
+      // frame's. Look once more: at once when content arrived, as it did not
+      // come from the frame, or when it is quiet after a run of growths.
       clearTimeout(quiet);
-      if (taken > 0 && !caughtUp) quiet = setTimeout(() => {
+      owed = owed || fresh;
+      if (owed || (taken > 0 && !caughtUp)) quiet = setTimeout(() => {
+        owed = false;
         if (heldSince > 0 || measure() <= innerHeight) return;
         caughtUp = true;
         report();
-      }, 500);
+      }, owed ? 50 : 500);
       return;
     }
     const turned = width !== lastWidth;
@@ -284,6 +293,7 @@ export const VISUAL_FRAME_JS = `(() => {
       return;
     }
     clearTimeout(quiet);
+    owed = false;
     caughtUp = false;
     if (height <= viewport || turned) letGo();
     else if (holdBack()) {
@@ -299,6 +309,8 @@ export const VISUAL_FRAME_JS = `(() => {
     else setTimeout(scrollWhenNeeded, 300);
   };
   addEventListener("resize", check);
+  // Pictures: their load does not bubble.
+  addEventListener("load", () => { touched = true; }, true);
   const wholeDocument = (text) => {
     let at = 0;
     for (;;) {
@@ -338,6 +350,7 @@ export const VISUAL_FRAME_JS = `(() => {
         if (record.target.localName === "iframe") adopt(record.target);
         continue;
       }
+      touched = true;
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue;
         if (node.localName === "iframe") adopt(node);
@@ -358,14 +371,17 @@ export const VISUAL_FRAME_JS = `(() => {
       image.alt = typeof data.title === "string" ? data.title : "Diagram";
       if (data.width > 0 && data.height > 0) { image.width = data.width; image.height = data.height; }
       image.style.cssText = "display:block;max-width:100%;height:auto";
+      touched = true;
       block.replaceWith(image);
       return;
     }
     if (data.source !== "mono-visual") return;
     for (const frame of document.querySelectorAll("iframe[data-mono-visual]")) {
       if (frame.contentWindow !== event.source) continue;
-      if (data.type === "size") frame.style.height = Math.max(0, Number(data.height) || 0) + "px";
-      else if (data.type === "escape") send({ type: "escape" });
+      if (data.type === "size") {
+        touched = true;
+        frame.style.height = Math.max(0, Number(data.height) || 0) + "px";
+      } else if (data.type === "escape") send({ type: "escape" });
     }
   });
   // After every listener has run: an Escape the page handled stays the page's.

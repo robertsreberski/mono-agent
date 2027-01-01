@@ -29,13 +29,15 @@ const DIAGRAM_MAX_HEIGHT = 560;
 const IMAGE_MAX_HEIGHT = 1500;
 const PAGE_START_HEIGHT = 160;
 const PAGE_MAX_HEIGHT = 16_000;
+/** Frames drawn without a new height before a page is settled, and before a changing one is taken: at full speed they pass well within the times. */
+const SETTLE_FRAMES = 10;
+const QUIET_FRAMES = 30;
 
 const stage = document.createElement("div");
 stage.style.cssText = `position:absolute;left:0;top:0;width:${WIDTH}px`;
 document.body.append(stage);
 
 const frame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const svgUrl = (svg: string): string => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
 async function boxOf(element: HTMLElement): Promise<Box> {
@@ -118,11 +120,24 @@ async function page(url: string, settleMs: number, quietMs: number): Promise<Box
   view.src = url;
   stage.append(view);
   await loaded;
-  const start = performance.now();
   // Load, then its diagrams, however long they take within the item's limit,
-  // then quiet: no new height for `settleMs`. A page that keeps changing (a
-  // timer, an animation) is taken after `quietMs`.
-  while (pending > 0 || (performance.now() - Math.max(start, changed) < settleMs && performance.now() - start < quietMs)) await sleep(50);
+  // then quiet: no new height for `settleMs`. Time alone says nothing on a busy
+  // computer, where the page may not have been drawn once in it, so drawn
+  // frames count too. A page that keeps changing (a timer, an animation) is
+  // taken after `quietMs`, or twice that while frames are slow.
+  const start = performance.now();
+  let frames = 0;
+  let changedAt = 0;
+  let seen = changed;
+  for (;;) {
+    await frame();
+    frames += 1;
+    const now = performance.now();
+    if (changed !== seen) { seen = changed; changedAt = frames; }
+    if (pending > 0) continue;
+    if (now - Math.max(start, changed) >= settleMs && frames - changedAt >= SETTLE_FRAMES) break;
+    if (now - start >= quietMs && (frames >= QUIET_FRAMES || now - start >= 2 * quietMs)) break;
+  }
   return { ...(await boxOf(view)), reported };
 }
 
