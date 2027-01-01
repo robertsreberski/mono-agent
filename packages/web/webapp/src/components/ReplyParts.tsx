@@ -938,6 +938,11 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
   // there is genuinely no way back to.
   /** The console's own durable copy, which a download uses before asking the agent. */
   const storedCopy = part?.storedUrl !== undefined && STORED_REPLY_IMAGE_PATH.test(part.storedUrl) ? part.storedUrl : undefined;
+  // "Unavailable" was said of the agent's file. The console's own copy, made
+  // since, is another way to it.
+  useEffect(() => {
+    if (storedCopy !== undefined) setDownloadFeedback((current) => current?.state === "unavailable" ? null : current);
+  }, [storedCopy]);
   const unavailable = (contentUrl === undefined && !canMintAccess && storedCopy === undefined)
     || downloadState === "unavailable";
   const downloadStatus = unavailable

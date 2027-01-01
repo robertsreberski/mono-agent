@@ -513,6 +513,48 @@ describe("an audio file in a reply", () => {
     expect(within(row).getByRole("status")).toHaveClass("sr-only");
   });
 
+  it("offers Play and Download again when the copy arrives after a download found the agent gone", async () => {
+    await page.viewport(1440, 900);
+    const part = audioPart(0, 2, "chime.wav");
+    const { storedUrl: _storedUrl, ...arrived } = part;
+    failing.set(signedPath(part.id), { status: 409, code: "reply_attachment_unavailable" });
+    const text = `![Door chime](reply-part:${part.id})`;
+    const view = await show(question("Play me the chime."), reply(text, [arrived]));
+    await userEvent.click(within(rowOf("chime.wav")).getByRole("button", { name: "Download chime.wav" }));
+    await screen.findByText("This file can’t be reached. The agent may be offline.");
+    messages = [question("Play me the chime."), reply(text, [part])];
+    view.rerender(<Harness />);
+    const row = await screen.findByRole("region", { name: "Audio: chime.wav" });
+    expect(within(row).getByRole("button", { name: "Download chime.wav" })).toBeVisible();
+    await userEvent.click(play(row));
+    await sounding(row);
+  });
+
+  it("goes on from where the track was pressed while it falls back to the bytes", async () => {
+    await page.viewport(1440, 900);
+    const part = audioPart(0, 40, "summary.wav");
+    let arrive!: () => void;
+    held.set(storedPath(part.id), new Promise((resolve) => { arrive = resolve; }));
+    await show(question("Read me the summary."), reply(`![Spoken summary](reply-part:${part.id})`, [part]));
+    const row = rowOf("summary.wav");
+    await userEvent.click(play(row));
+    await sounding(row);
+    // The connection breaks in the middle: the element says so, as a browser does.
+    Object.defineProperty(media(row), "error", { configurable: true, get: () => ({ code: 2 }) });
+    media(row).dispatchEvent(new Event("error"));
+    Reflect.deleteProperty(media(row), "error");
+    await waitFor(() => expect(pause(row)).toHaveAttribute("aria-busy", "true"));
+    const track = slider(row).getBoundingClientRect();
+    await userEvent.click(slider(row), { position: { x: track.width * 0.75, y: track.height / 2 } });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(Number(slider(row).getAttribute("aria-valuenow"))).toBeGreaterThan(28);
+    arrive();
+    await waitFor(() => expect(media(row).src).toMatch(/^blob:/u));
+    await waitFor(() => expect(media(row).currentTime).toBeGreaterThan(28), { timeout: 5_000 });
+    expect(media(row).currentTime).toBeLessThan(34);
+    expect(media(row).paused).toBe(false);
+  });
+
   it("reads the bytes when the copy cannot be played by its address", async () => {
     await page.viewport(1440, 900);
     const part = audioPart(0, 2, "chime.wav", { route: { status: 409 } });
@@ -572,8 +614,15 @@ describe("an audio file in a reply", () => {
     const part = audioPart(0, 2, "broken.wav", { route: { junk: true } });
     files.set(storedPath(part.id), { bytes: new Uint8Array(4096).fill(7), integrityId: part.integrityId });
     await show(question("Play me the chime."), reply(`![Door chime](reply-part:${part.id})`, [{ ...part, sizeBytes: 4096 }]));
+    let arrive!: () => void;
+    held.set(storedPath(part.id), new Promise((resolve) => { arrive = resolve; }));
     await userEvent.click(play(rowOf("broken.wav")));
+    await waitFor(() => expect(requests).toEqual([storedPath(part.id)]));
+    slider(rowOf("broken.wav")).focus();
+    arrive();
     const plain = await screen.findByRole("region", { name: "File attachment: broken.wav" }, { timeout: 5_000 });
+    // The track left the row while it had focus: focus went on to Download.
+    expect(within(plain).getByRole("button", { name: "Download broken.wav" })).toHaveFocus();
     expect(within(plain).getByText("This browser can’t play this audio. Download it to listen.")).toBeVisible();
     expect(within(plain).getByRole("button", { name: "Download broken.wav" })).toBeVisible();
   });

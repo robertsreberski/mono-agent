@@ -58,8 +58,8 @@ export function ReplyAudio({ part, title, file }: {
   const row = useRef<HTMLElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const track = useRef<HTMLSpanElement>(null);
-  /** The read of the bytes, and the Blob address made from them. */
-  const bytes = useRef<{ readonly controller: AbortController; url?: string } | undefined>(undefined);
+  /** The read of the bytes, where to go on once they are here, and the Blob address made from them. */
+  const bytes = useRef<{ readonly controller: AbortController; at: number; url?: string } | undefined>(undefined);
   const drag = useRef<{ readonly x: number; readonly y: number; live: boolean } | undefined>(undefined);
   const [phase, setPhase] = useState<Phase>("rest");
   const [time, setTime] = useState(0);
@@ -99,9 +99,10 @@ export function ReplyAudio({ part, title, file }: {
     setTime(0);
   };
 
-  /** This browser cannot play it. Play leaves the row: focus goes on to Download. */
+  /** This browser cannot play it. Play and the track leave the row: focus goes on to Download. */
   const cannotPlay = () => {
-    if (document.activeElement === button.current) row.current?.querySelector<HTMLElement>(".file-action")?.focus();
+    const focused = document.activeElement;
+    if (focused !== null && (focused === button.current || focused === track.current)) row.current?.querySelector<HTMLElement>(".file-action")?.focus();
     unname(audio.current);
     setUnplayable(true);
   };
@@ -112,14 +113,14 @@ export function ReplyAudio({ part, title, file }: {
       cannotPlay();
       return;
     }
-    const resumeAt = media.currentTime;
+    const at = media.currentTime;
     if (media.getAttribute("src")) {
       // The address failed. It is put down, which also withdraws the request
       // to play, so that is made again for what the bytes will bring.
       dropSource(media);
       void media.play().catch(() => undefined);
     }
-    const read = { controller: new AbortController(), url: undefined as string | undefined };
+    const read = { controller: new AbortController(), at, url: undefined as string | undefined };
     bytes.current = read;
     setPhase("loading");
     void file.readBytes(read.controller.signal).then((blob) => {
@@ -129,7 +130,7 @@ export function ReplyAudio({ part, title, file }: {
       const wanted = !media.paused;
       read.url = URL.createObjectURL(new Blob([blob], { type: part.mediaType }));
       media.src = read.url;
-      media.currentTime = resumeAt;
+      media.currentTime = read.at;
       // Where a platform wants a fresh tap all the same, everything is here
       // and the next one is instant.
       if (!wanted) setPhase("paused");
@@ -202,8 +203,11 @@ export function ReplyAudio({ part, title, file }: {
   const seek = (seconds: number) => {
     const media = audio.current;
     if (media === null || duration === undefined) return;
-    media.currentTime = Math.max(0, Math.min(duration, seconds));
-    setTime(media.currentTime);
+    const to = Math.max(0, Math.min(duration, seconds));
+    setTime(to);
+    // Its bytes are still on their way: it goes on from here once they arrive.
+    if (bytes.current !== undefined && bytes.current.url === undefined) bytes.current.at = to;
+    else media.currentTime = to;
   };
   const seekTo = (event: PointerEvent<HTMLElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -320,7 +324,10 @@ export function ReplyAudio({ part, title, file }: {
               else setPhase("paused");
             }}
             onEnded={rest}
-            onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
+            onTimeUpdate={(event) => {
+              // Putting a failed source down says 0: the place is kept for the bytes.
+              if (bytes.current === undefined || bytes.current.url !== undefined) setTime(event.currentTarget.currentTime);
+            }}
             onDurationChange={(event) => {
               const value = event.currentTarget.duration;
               if (Number.isFinite(value) && value > 0) setDuration(value);
