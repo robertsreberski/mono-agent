@@ -129,6 +129,9 @@ html { padding: 4px; overflow-y: hidden; }
 :where(body) { margin: 0; }
 :where(iframe[data-mono-visual]) { display: block; width: 100%; border: 0; }`;
 
+/** The name of the frame the PDF export draws a page in. */
+export const PAPER_FRAME_NAME = "mono-visual-paper";
+
 /**
  * The host script, a helper rather than a guard. It reports the page's height
  * and readiness to the console, says "alive" 1.5 seconds after load, gives
@@ -140,11 +143,23 @@ html { padding: 4px; overflow-y: hidden; }
  * past the frame or nothing is in flow. A change that comes only from the
  * frame's own new height, at the same width, is a page following the viewport
  * (`100vh`, `height: 100%`), not content, and is not reported: the frame would
- * otherwise grow with every report. Content taller than the frame scrolls
- * inside it. Until the first height has settled, and while a reported growth
- * waits for the frame to follow, the page does not scroll, so no scrollbar
- * flashes and its width stays put; after that it scrolls whenever something
- * reaches past the frame, without the frame growing for it.
+ * otherwise grow with every report.
+ *
+ * There is no maximum: the frame takes the page's whole height. A page that
+ * answers every new frame height by growing again a moment later (a chart that
+ * refits itself to its frame) would grow for ever, so growths that follow a
+ * move of the frame are counted, and past the first 30 each waits longer
+ * than the one before. Nothing is refused, only put off: a page that is merely
+ * long gets its height, and one that feeds on its frame soon all but stops. A
+ * page that goes on growing while its frame holds still grows by itself (rows
+ * arriving, an animation) and is followed at once again; a tap or a key brings
+ * it up to date. In the PDF export's frame, named `PAPER_FRAME_NAME`, and the
+ * frames nested in it, nothing is put off: the export has its own limits.
+ *
+ * Until the first height has settled, and while a reported growth waits for
+ * the frame to follow, the page does not scroll, so no scrollbar flashes and
+ * its width stays put; after that it scrolls whenever something reaches past
+ * the frame, without the frame growing for it.
  *
  * Messages go to `parent` only; the console matches them to a frame by
  * `event.source`. It reads its own preamble back from the document, so a
@@ -183,20 +198,93 @@ export const VISUAL_FRAME_JS = `(() => {
     return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
   };
   let settled = false;
+  // Nested pages get this script with the mark on it; their frames keep their own names.
+  const paper = window.name === "${PAPER_FRAME_NAME}" || (script !== null && script.dataset.paper !== undefined);
+  if (paper && script) script.dataset.paper = "";
+  let steps = 30;
+  let taken = 0;
+  let allowed = 3;
+  let moved = false;
+  let movedAt = 0;
+  let heldSince = 0;
+  let held = 0;
+  let quiet = 0;
+  // Second looks taken since the last ordinary growth.
+  let looks = 0;
+  // Content arrived together with a move of the frame.
+  let owed = false;
   const overflows = () => root.scrollHeight > root.clientHeight + 1;
   const scrollWhenNeeded = () => { root.style.overflowY = settled || overflows() ? "auto" : ""; };
-  const check = () => {
+  const letGo = () => {
+    clearTimeout(held);
+    heldSince = 0;
+  };
+  const report = () => {
+    letGo();
+    root.style.overflowY = "";
+    lastHeight = measure();
+    send({ type: "size", height: lastHeight });
+    setTimeout(scrollWhenNeeded, 300);
+  };
+  // True when this growth has to wait for its report.
+  const holdBack = () => {
+    const now = performance.now();
+    if (heldSince > 0) {
+      if (now - heldSince <= 1000) return true;
+      // Still growing, and the frame has not moved: the page grows by itself.
+      // Believed three times, so a slow refit in stages comes to an end too.
+      if (allowed === 0) return true;
+      letGo();
+      allowed -= 1;
+      taken = 0;
+      steps *= 2;
+      return false;
+    }
+    // A growth long after the frame's move is no answer to it.
+    if (paper || !moved || now - movedAt > 5000) return false;
+    moved = false;
+    taken += 1;
+    if (taken <= steps) return false;
+    heldSince = now;
+    held = setTimeout(report, Math.min(600000, 1500 * 2 ** (taken - steps - 1)));
+    return true;
+  };
+  for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => {
+    taken = Math.min(taken, steps - 5);
+    if (heldSince > 0) report();
+  }, true);
+  const check = (content) => {
     const width = innerWidth;
     const viewport = innerHeight;
     if (width === lastWidth && viewport !== lastViewport) {
       // The frame followed a report: the first height has settled.
       if (lastHeight >= 0) settled = true;
+      moved = true;
+      movedAt = performance.now();
       lastViewport = viewport;
       root.style.overflowY = "";
       lastHeight = measure();
       scrollWhenNeeded();
+      if (viewport >= lastHeight) letGo();
+      // A growth in the same moment as the frame's move is taken for the
+      // frame's. Look again: soon when content arrived with it, or when it is
+      // quiet after a run of growths. Twice at most, as a page that follows
+      // its frame would be a little taller every time.
+      clearTimeout(quiet);
+      owed = owed || content === true;
+      if (looks < (owed ? 2 : taken > 0 ? 1 : 0)) quiet = setTimeout(() => {
+        const arrival = owed;
+        owed = false;
+        const height = measure();
+        // Shorter counts only for content that arrived: what is positioned
+        // outside the flow is no longer measured once it fits.
+        if (heldSince > 0 || height === innerHeight || (height < innerHeight && !arrival)) return;
+        looks += 1;
+        report();
+      }, owed ? 50 : 500);
       return;
     }
+    const turned = width !== lastWidth;
     lastWidth = width;
     lastViewport = viewport;
     // Measured without a scrollbar, so the width it is measured at is the page's.
@@ -206,14 +294,32 @@ export const VISUAL_FRAME_JS = `(() => {
       scrollWhenNeeded();
       return;
     }
+    clearTimeout(quiet);
+    owed = false;
+    looks = 0;
+    if (height <= viewport || turned) letGo();
+    else if (holdBack()) {
+      lastHeight = height;
+      scrollWhenNeeded();
+      return;
+    }
     lastHeight = height;
     send({ type: "size", height });
-    // A growth the frame will follow waits without a scrollbar; anything past the cap scrolls.
-    if (!(height > viewport && height <= 4000)) scrollWhenNeeded();
+    // A growth the frame will follow waits without a scrollbar.
+    if (height <= viewport) scrollWhenNeeded();
     // A frame held back by its own CSS (max-height) never follows, so scroll there too.
     else setTimeout(scrollWhenNeeded, 300);
   };
-  addEventListener("resize", check);
+  addEventListener("resize", () => check());
+  // What arrives is measured as it arrives, before the frame can move: then it
+  // is the content's own change, whatever the frame does next.
+  let started = false;
+  const arrived = () => { if (started) check(true); };
+  // New elements and pictures count when they do not fit; a page that gets
+  // shorter is the resize observer's.
+  const added = () => { if (overflows()) arrived(); };
+  // Pictures: their load does not bubble.
+  addEventListener("load", added, true);
   const wholeDocument = (text) => {
     let at = 0;
     for (;;) {
@@ -248,17 +354,21 @@ export const VISUAL_FRAME_JS = `(() => {
     frame.srcdoc = full;
   };
   new MutationObserver((records) => {
+    let changed = false;
     for (const record of records) {
       if (record.type === "attributes") {
         if (record.target.localName === "iframe") adopt(record.target);
         continue;
       }
       for (const node of record.addedNodes) {
+        // Text alone is a clock or a counter more often than it is content.
         if (node.nodeType !== 1) continue;
+        changed = true;
         if (node.localName === "iframe") adopt(node);
         else for (const frame of node.querySelectorAll("iframe[srcdoc]")) adopt(frame);
       }
     }
+    if (changed) added();
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["srcdoc"] });
   const diagrams = new Map();
   addEventListener("message", (event) => {
@@ -273,14 +383,22 @@ export const VISUAL_FRAME_JS = `(() => {
       image.alt = typeof data.title === "string" ? data.title : "Diagram";
       if (data.width > 0 && data.height > 0) { image.width = data.width; image.height = data.height; }
       image.style.cssText = "display:block;max-width:100%;height:auto";
+      check();
       block.replaceWith(image);
+      arrived();
       return;
     }
     if (data.source !== "mono-visual") return;
     for (const frame of document.querySelectorAll("iframe[data-mono-visual]")) {
       if (frame.contentWindow !== event.source) continue;
-      if (data.type === "size") frame.style.height = Math.min(4000, Math.max(0, Number(data.height) || 0)) + "px";
-      else if (data.type === "escape") send({ type: "escape" });
+      if (data.type === "size") {
+        check();
+        frame.style.height = Math.max(0, Number(data.height) || 0) + "px";
+        // At once: a transition, even the 1 ms of reduced motion, would put it
+        // in the next frame and out of step with what is measured.
+        for (const motion of frame.getAnimations()) if (motion.transitionProperty === "height") motion.finish();
+        arrived();
+      } else if (data.type === "escape") send({ type: "escape" });
     }
   });
   // After every listener has run: an Escape the page handled stays the page's.
@@ -433,7 +551,8 @@ export const VISUAL_FRAME_JS = `(() => {
   })();
   addEventListener("DOMContentLoaded", () => {
     for (const svg of document.querySelectorAll("svg:not([role])")) svg.setAttribute("role", "img");
-    new ResizeObserver(check).observe(root);
+    started = true;
+    new ResizeObserver(() => check()).observe(root);
     check();
     send({ type: "ready", controls: document.querySelector("button, select, input, textarea, summary, a[href], [tabindex]") !== null });
     let next = 0;

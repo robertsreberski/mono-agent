@@ -233,9 +233,8 @@ expired, offline, corrupt or over-budget files get named placeholders.
 
 HTML pages, Mermaid diagrams, SVG, WebP and GIF are drawn where the answer places
 them, as the console first shows them in its light scheme and its theme, on
-white paper: a page 640 CSS px wide and as tall as it reports, up to 16,000 px
-(paper does not scroll, so past the console's 4,000 px frame); a diagram in the
-console's renderer and colours, up to 560 px tall; an
+white paper: a page 640 CSS px wide and as tall as it reports, up to
+16,000 px; a diagram in the console's renderer and colours, up to 560 px tall; an
 image at its own size, shrunk to fit 640 by 1,500 px and the PDF column. A
 page's own fills and cards stay. Each picture has a small muted caption: the reference's
 label, or the file name when there is none (a diagram's own title). SVG, WebP and
@@ -2406,11 +2405,14 @@ place stays a file row below the answer.
   offers **Reload**, **Hide** (then **Show**), **View source** and
   **Download file**. A download uses the console's own copy first, then the
   agent, and says so when neither works.
-- **Height.** A page is as tall as its content. A page that follows its frame
+- **Height.** A page is as tall as its content, however long: the conversation
+  scrolls, not the page. A page that follows its frame
   (`min-height: 100vh`, `height: 100%`) settles at the height it has when it
   first lays out in a 160px frame, the same on every visit, Reload and palette
-  change; what it lays out past that scrolls inside it. A page taller than
-  4000px stops there and scrolls inside. A page made only of absolutely placed
+  change; what it lays out past that scrolls inside it. A page that grows again
+  each time its frame does, such as a chart that refits itself, is followed
+  more and more slowly after 30 such steps, down to one every ten minutes;
+  until then it scrolls inside, and a tap or a key brings it up to date. A page made only of absolutely placed
   elements uses its scroll height. Nested pages follow the same rules.
 - **Loading.** A page loads as it comes within about 600px of the screen and
   stays hidden behind a pulsing box until it says it is ready. A palette change

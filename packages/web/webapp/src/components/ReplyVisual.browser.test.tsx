@@ -888,7 +888,7 @@ describe("the real console server", () => {
 });
 
 describe("pages that fill their frame, in screenshots", () => {
-  it.skipIf(webkit)("shows a min-height: 100vh page inline and a long report scrolled to its end", async () => {
+  it.skipIf(webkit)("shows a min-height: 100vh page inline and a long report at its whole height", async () => {
     if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
     await page.viewport(1440, 900);
     await commands.emulateColorScheme("light");
@@ -912,13 +912,15 @@ describe("pages that fill their frame, in screenshots", () => {
     ].join("\n"), parts));
     const [fills, long] = await settledHeights(2);
     expect(fills).toBeLessThan(260);
-    expect(long).toBe(4000);
+    expect(long).toBeGreaterThan(4000);
     await commands.parkPointer();
     if (shotDirectory) {
       await page.screenshot({ path: `${shotDirectory}/visual-min-height-page-desktop-light.png`, element: document.querySelector<HTMLElement>(".reply-visual-figure")! });
     }
     const ends = await commands.reachEndOfReplyVisuals();
     expect(ends.every((end) => end.scrollable && end.endReachable)).toBe(true);
+    // The conversation scrolls, not the page: all of it is in the frame.
+    expect(ends[1]!.scrollHeight).toBeLessThanOrEqual(ends[1]!.viewport + 1);
     if (shotDirectory) {
       // As if the reader had scrolled the transcript to the bottom of the long
       // report's frame (this harness's page does not scroll by itself).
@@ -929,6 +931,99 @@ describe("pages that fill their frame, in screenshots", () => {
       column.style.transform = "";
     }
   }, 60_000);
+});
+
+describe("pages of any height", () => {
+  const nested = (html: string) => `<iframe srcdoc="${html.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe>`;
+
+  // One page at a time: a browser pauses a frame that is off screen, where a tall page would push the next one.
+  const showAlone = async (html: string) => {
+    await commands.routeReplyVisuals({ pages: { [idFor(0)]: html } });
+    show(reply(`![Page](reply-part:${idFor(0)})`, [visualPart(idFor(0), html)]));
+    await waitForReady(1);
+  };
+  const expectWhole = async (least: number) => await waitFor(async () => {
+    const [end] = await commands.reachEndOfReplyVisuals();
+    expect(end!.viewport).toBeGreaterThan(least);
+    expect(end!.scrollHeight - end!.viewport).toBe(0);
+    for (const inner of end!.nested) {
+      expect(inner.viewport).toBeGreaterThan(least);
+      expect(inner.scrollHeight - inner.viewport).toBe(0);
+    }
+  }, { timeout: 15_000, interval: 250 });
+  const tall = "<div style=\"height:9000px\">Tall</div><p id=\"end\">End</p>";
+  // Longer than a run of steps the frame follows, as rows or an animation are.
+  const growing = "<div id=\"grow\" style=\"height:10px\"></div><p id=\"end\">End</p><script>let step = 0; const grow = () => { step += 1; "
+    + "document.getElementById(\"grow\").style.height = `${10 + step * 40}px`; if (step < 140) requestAnimationFrame(grow); }; requestAnimationFrame(grow);</script>";
+  const rows = (then: string) => "<div id=\"rows\"></div><details id=\"more\"><summary>More</summary><div style=\"height:600px\">Detail</div></details><p id=\"end\">End</p>"
+    + "<script>let count = 0; const add = (height) => { const row = document.createElement(\"div\"); row.style.height = `${height}px`; document.getElementById(\"rows\").append(row); }; "
+    + `const timer = setInterval(() => { add(30); count += 1; if (count === 40) { clearInterval(timer); setTimeout(() => { ${then} }, 900); } }, 100);</script>`;
+
+  it.each([
+    ["a tall page", tall, 9_000],
+    ["a nested page", nested(tall), 9_000],
+    ["a page that grows for a while", growing, 5_600],
+    ["a page that adds something after a long run of growth", rows("add(700);"), 1_850],
+    ["a section opened at a tap after a long run of growth", rows("dispatchEvent(new PointerEvent(\"pointerdown\")); document.getElementById(\"more\").open = true;"), 1_750],
+  ])("takes the whole height of %s, with nothing left to scroll inside", async (_name, html, least) => {
+    await showAlone(html);
+    await expectWhole(least);
+  }, 30_000);
+
+  // One page at a time: a browser pauses a frame that is off screen.
+  it.each([
+    ["a late chart outside the flow", "<!doctype html><style>body{margin:0}</style><h1>Sales</h1><script>setTimeout(() => { const chart = document.createElement(\"div\"); "
+      + "chart.style.cssText = \"position:absolute;top:100px;height:900px;width:50px\"; document.body.append(chart); }, 400); "
+      + "setTimeout(() => { const tip = document.createElement(\"div\"); tip.style.cssText = \"position:absolute;top:0;height:9px\"; document.body.append(tip); }, 2000);</script>"],
+    ["a nested page's own fade", "<!doctype html><style>body{margin:0}iframe{transition:opacity 200ms}</style><iframe srcdoc=\"<p>Preview</p>\"></iframe><script>const frame = document.querySelector(\"iframe\"); "
+      + "frame.addEventListener(\"transitionend\", (event) => { if (event.propertyName !== \"opacity\") return; const next = document.createElement(\"div\"); next.style.height = \"900px\"; document.body.append(next); }); "
+      + "setTimeout(() => { frame.style.opacity = \"0\"; }, 1000);</script>"],
+  ])("keeps %s", async (_, html) => {
+    await commands.routeReplyVisuals({ pages: { late: html } });
+    show(reply("![Late](reply-part:late)", [visualPart("late", html)]));
+    await waitForReady(1);
+    await new Promise((settle) => setTimeout(settle, 3_500));
+    expect(readyFrames()[0]!.clientHeight).toBeGreaterThan(899);
+  }, 20_000);
+
+  it("does not let a clock stretch a page that fills its frame", async () => {
+    const clock = (css: string, sections: string) => `<!doctype html><style>body{margin:0}${css}</style>${sections}<script>let tick = 0; const run = () => { tick += 1; `
+      + "document.getElementById(\"clock\").textContent = tick; requestAnimationFrame(run); }; run(); setTimeout(() => { const legend = document.createElement(\"p\"); "
+      + "legend.textContent = \"Legend\"; document.body.append(legend); }, 400);</script>";
+    const pages = [clock("body{min-height:100vh;padding:24px}", "<p id=\"clock\">0</p>"), clock("section{height:100vh}", "<section id=\"clock\">0</section><section>Two</section>")];
+    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
+    show(reply(pages.map((_, index) => `![Clock ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
+    await waitForReady(2);
+    await new Promise((settle) => setTimeout(settle, 4_000));
+    const heights = readyFrames().map((frame) => frame.clientHeight);
+    expect(heights[0]).toBeLessThan(400);
+    expect(heights[1]).toBeLessThan(1_600);
+    await new Promise((settle) => setTimeout(settle, 1_500));
+    expect(readyFrames().map((frame) => frame.clientHeight)).toEqual(heights);
+  }, 20_000);
+
+  it("all but stops following a page that answers every new frame height by growing again", async () => {
+    // A chart that refits itself to its frame: at once, debounced, slowly, and overshooting then settling back.
+    const refit = (next: string, height: string) => "<div id=\"chart\" style=\"height:100px\"></div><script>let timer = 0, turn = 0; const refit = () => { "
+      + `clearTimeout(timer); timer = ${next}(() => { turn += 1; document.getElementById("chart").style.height = (${height}) + "px"; }, NEXT); }; addEventListener("resize", refit); refit();</script>`;
+    const pages = [
+      refit("requestAnimationFrame", "innerHeight + 20").replace(", NEXT", ""),
+      refit("setTimeout", "innerHeight + 20").replace("NEXT", "100"),
+      refit("setTimeout", "innerHeight + 20").replace("NEXT", "600"),
+      refit("setTimeout", "innerHeight + (turn % 2 ? 92 : -28)").replace("NEXT", "100"),
+    ];
+    await commands.routeReplyVisuals({ pages: Object.fromEntries(pages.map((html, index) => [idFor(index), html])) });
+    show(reply(pages.map((_, index) => `![Chart ${index}](reply-part:${idFor(index)})`).join("\n\n"), pages.map((html, index) => visualPart(idFor(index), html))));
+    await waitForReady(4);
+    await new Promise((settle) => setTimeout(settle, 24_000));
+    const before = readyFrames().map((frame) => frame.clientHeight);
+    await new Promise((settle) => setTimeout(settle, 4_000));
+    // Left alone they would add over 100 px in these four seconds, and never end.
+    const after = readyFrames().map((frame) => frame.clientHeight);
+    expect(after.every((height, index) => height - before[index]! <= 100)).toBe(true);
+    expect(Math.max(...after.slice(0, 3))).toBeLessThan(1_500);
+    expect(after[3]).toBeLessThan(3_500);
+  }, 45_000);
 });
 
 describe("closing review", () => {
@@ -1074,12 +1169,14 @@ describe("sound and the screen", () => {
     expect(bell.paused).toEqual([false]);
     // No context running: it pauses. The next ring starts the same element again.
     await commands.tapInReplyVisual("sound-bell", "Stop");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).out).toBe("closed"), { timeout: 5_000 });
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]), { timeout: 5_000 });
     await commands.tapInReplyVisual("sound-bell", "Ring");
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([false]));
     bell = await commands.visualSound("sound-bell");
     expect(bell.log.filter((entry) => entry === QUIET)).toHaveLength(2);
     await commands.tapInReplyVisual("sound-bell", "Stop");
+    await waitFor(async () => expect((await commands.visualSound("sound-bell")).out).toBe("closed"), { timeout: 5_000 });
     await waitFor(async () => expect((await commands.visualSound("sound-bell")).paused).toEqual([true]), { timeout: 5_000 });
 
     // A page without Web Audio never touches the phone's audio.

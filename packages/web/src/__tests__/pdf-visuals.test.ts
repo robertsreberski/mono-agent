@@ -172,7 +172,7 @@ describe("drawing with a browser", () => {
     }, busy); browsers.push(browser); return browser; });
     const pictures = await drawPdfPictures([page("tall"), page("taller"), diagram(0)], options({ launch }));
     const [tall, taller, drawn] = pictures;
-    // Past the console's 4,000 px guard, all of it: strips of 3,000 px reaching 2 px into the next.
+    // All of a tall page: strips of 3,000 px reaching 2 px into the next.
     expect(tall).toMatchObject({ width: 640, height: 9_000 });
     expect(tall && "strips" in tall && tall.strips.map((strip) => [strip.top, strip.height])).toEqual([
       [0, 3_002], [3_000, 3_002], [6_000, 3_000]]);
