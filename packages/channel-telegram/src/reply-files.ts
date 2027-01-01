@@ -11,7 +11,6 @@ import {
   type AgentResponse,
 } from "@mono-agent/contracts";
 
-import { telegramThreadParams } from "./conversation.js";
 import { redactTelegramErrorMessage } from "./log-redaction.js";
 import type { TelegramMessageStream, TelegramMessageStreamLogger } from "./message-stream.js";
 import type { TelegramChatId, TelegramMessageSender } from "./types.js";
@@ -34,7 +33,7 @@ export class TelegramReplyFileDelivery {
   private readonly inFlight = new Map<string, Promise<boolean>>();
 
   constructor(
-    private readonly sender: Pick<TelegramMessageSender, "sendMessage" | "sendDocument">,
+    private readonly sender: Pick<TelegramMessageSender, "sendDocument">,
     private readonly responder: Pick<AgentResponder, "openReplyArtifact">,
     private readonly logger?: TelegramMessageStreamLogger,
   ) {}
@@ -44,6 +43,7 @@ export class TelegramReplyFileDelivery {
     { text, parts = [] }: AgentResponse,
     target: TelegramReplyFileTarget,
     mode: "interactive" | "proactive",
+    sendFallback: (text: string) => Promise<void>,
   ): Promise<void> {
     const attachments = parts.filter((part) => part.type === "attachment");
     if (
@@ -79,16 +79,7 @@ export class TelegramReplyFileDelivery {
     const fallback = appendReplyPartFallback(undefined, remaining);
     if (fallback !== undefined) {
       try {
-        await this.sender.sendMessage({
-          chat_id: target.chatId,
-          ...telegramThreadParams(target),
-          text: fallback,
-          ...(target.replyToMessageId === undefined ? {} : {
-            reply_to_message_id: target.replyToMessageId,
-            allow_sending_without_reply: true,
-          }),
-          ...(target.silent === undefined ? {} : { disable_notification: target.silent }),
-        }, target.signal === undefined ? undefined : { signal: target.signal });
+        await sendFallback(fallback);
       } catch (error) {
         if (!target.signal?.aborted) {
           this.logger?.warn?.("Telegram reply file fallback message failed.", {

@@ -26,7 +26,7 @@ function artifact(): AgentReplyArtifactStream {
 function fixture() {
   const openReplyArtifact = vi.fn(async () => artifact());
   const sendDocument = vi.fn(async () => ({ message_id: 99, date: 0, chat: { id: 42, type: "private" } }));
-  const delivery = new TelegramReplyFileDelivery({ sendMessage: vi.fn(), sendDocument }, { openReplyArtifact });
+  const delivery = new TelegramReplyFileDelivery({ sendDocument }, { openReplyArtifact });
   const target = {
     conversationId: "telegram:42",
     chatId: 42,
@@ -59,15 +59,15 @@ describe("Telegram native reply files", () => {
 
   it("keeps all parts in the original message when sendDocument is unavailable", async () => {
     const { target, openReplyArtifact } = fixture();
-    const sendMessage = vi.fn();
-    const delivery = new TelegramReplyFileDelivery({ sendMessage }, { openReplyArtifact });
+    const sendFallback = vi.fn();
+    const delivery = new TelegramReplyFileDelivery({}, { openReplyArtifact });
     const stream = { finish: vi.fn(), dismissTransient: vi.fn() };
 
-    await delivery.deliverAnswer(stream, { text: "Answer", parts: [part] }, target, "interactive");
+    await delivery.deliverAnswer(stream, { text: "Answer", parts: [part] }, target, "interactive", sendFallback);
 
     expect(stream.finish).toHaveBeenCalledExactlyOnceWith("Answer", { parts: [part] });
     expect(openReplyArtifact).not.toHaveBeenCalled();
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(sendFallback).not.toHaveBeenCalled();
   });
 
   it("preserves textual fallback when sendDocument fails", async () => {

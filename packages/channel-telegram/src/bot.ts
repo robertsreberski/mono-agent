@@ -2298,7 +2298,7 @@ export function createTelegramBot(options: CreateTelegramBotOptions): TelegramBo
           ...target,
           replyToMessageId: message.message_id,
           signal: controller.signal,
-        }, "interactive");
+        }, "interactive", (text) => sendReplyFileFallback(text, target, controller.signal, message.message_id));
         reactionOutcome = "done";
       } catch (error) {
         if (controller.signal.aborted || isAgentResponseCancelledError(error)) {
@@ -2420,7 +2420,7 @@ export function createTelegramBot(options: CreateTelegramBotOptions): TelegramBo
           ...target,
           silent,
           signal: controller.signal,
-        }, "proactive");
+        }, "proactive", (text) => sendReplyFileFallback(text, target, controller.signal, undefined, silent));
       } catch (error) {
         if (controller.signal.aborted || isAgentResponseCancelledError(error)) {
           return { delivered: false, reason: "cancelled" };
@@ -2893,6 +2893,28 @@ export function createTelegramBot(options: CreateTelegramBotOptions): TelegramBo
       cancelConversation(target);
     }
     await ctx.reply(messages.cancelledText);
+  }
+
+  async function sendReplyFileFallback(
+    text: string,
+    target: TelegramConversationTarget,
+    signal: AbortSignal,
+    replyToMessageId?: number,
+    silent = false,
+  ): Promise<void> {
+    const stream = new TelegramMessageStream({
+      ...buildStreamOptions(target, replyToMessageId, signal, silent, false),
+      finalOnly: true, // A follow-up never needs a status bubble, even in streaming mode.
+      api: {
+        ...sender,
+        async sendMessage(params) {
+          // Pass cancellation to each send and never begin a new chunk after abort.
+          signal.throwIfAborted();
+          return sender.sendMessage(params, { signal });
+        },
+      },
+    });
+    await stream.finish(text, { format: false });
   }
 
   function buildStreamOptions(

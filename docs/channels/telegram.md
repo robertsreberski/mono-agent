@@ -254,11 +254,12 @@ chat, topic, and reply. An answer with only files sends no placeholder text.
 If streaming is enabled, the raw Markdown path can appear until the final
 edit. Proactive quiet-hour sends stay silent for both text and files.
 
-If uploads fail, Telegram lists the failed files in one follow-up to the same
-chat or topic, also silent during quiet hours. If native uploads are
-unavailable, the file warnings stay in the answer instead. Warnings never
-reveal the host path or private capability URL. Telegram deduplicates confirmed
-uploads by file integrity plus destination. This is separate from the
+If uploads fail, Telegram lists the failed files in a plain-text follow-up to
+the same chat, topic, and reply target, also silent during quiet hours. Long
+lists are split across messages, and rate-limited sends are retried. If native
+uploads are unavailable, the file warnings stay in the answer instead. Warnings
+never reveal the host path or private capability URL. Telegram deduplicates
+confirmed uploads by file integrity plus destination. This is separate from the
 model-invoked `TelegramSendFile` tool; see
 [Reply files and MCP Apps](/tools/rich-replies/) for the shared limits,
 authorization, retention, and fallback contract.
