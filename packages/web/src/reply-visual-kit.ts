@@ -308,7 +308,7 @@ export const VISUAL_FRAME_JS = `(() => {
       // are held; the others may be collected.
       const known = new WeakSet();
       const running = new Map();
-      const starting = new Set();
+      const starting = new Map();
       let quiet = null;
       let check = 0;
       let watching = false;
@@ -323,11 +323,12 @@ export const VISUAL_FRAME_JS = `(() => {
           if (quiet !== null && running.size === 0 && starting.size === 0 && !paused.call(quiet)) pause.call(quiet);
         } catch {}
       };
-      // A start that came to nothing, or an end nobody told us about.
+      // A start that came to nothing, or a start or end nobody told us about.
       const watch = () => {
         clearTimeout(check);
         check = setTimeout(() => {
           try {
+            for (const [context, state] of starting) running.set(context, state);
             starting.clear();
             for (const [context, state] of running) if (state(context) !== "running") running.delete(context);
             settle();
@@ -368,7 +369,7 @@ export const VISUAL_FRAME_JS = `(() => {
         const state = (context) => getter.call(context);
         const track = (context) => {
           try {
-            if (quiet !== null && tapping() && state(context) === "suspended") starting.add(context);
+            if (quiet !== null && tapping() && state(context) === "suspended") starting.set(context, state);
             if (known.has(context) || !Object.prototype.isPrototypeOf.call(Original.prototype, context)) return;
             if (state(context) === "running") running.set(context, state);
             known.add(context);
@@ -395,7 +396,13 @@ export const VISUAL_FRAME_JS = `(() => {
         const Sound = new Proxy(Original, {
           construct(target, args, newTarget) {
             start();
-            const context = construct(target, args, newTarget);
+            let context;
+            try {
+              context = construct(target, args, newTarget);
+            } catch (error) {
+              settle();
+              throw error;
+            }
             track(context);
             return context;
           },
@@ -404,7 +411,8 @@ export const VISUAL_FRAME_JS = `(() => {
         if (typeof resume === "function") {
           Original.prototype.resume = new Proxy(resume, {
             apply(target, context, args) {
-              start();
+              // A closed one cannot start again.
+              try { if (state(context) !== "closed") start(); } catch {}
               track(context);
               return apply(target, context, args);
             },

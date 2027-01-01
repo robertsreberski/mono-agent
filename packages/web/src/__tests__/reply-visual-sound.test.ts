@@ -193,14 +193,12 @@ describe("sound of a visual in silent mode", () => {
     page.later();
     expect(page.created[0]!.paused).toBe(false);
     page.run("two.suspend();");
-    page.later();
     expect(page.created[0]!.paused).toBe(true);
     expect(page.log.at(-1)).toBe("pause");
     // Resumed in a later tap: it plays again.
     page.tap("two.resume();");
     expect(page.created[0]!.paused).toBe(false);
     page.run("two.close();");
-    page.later();
     expect(page.created[0]!.paused).toBe(true);
   });
 
@@ -248,11 +246,24 @@ describe("sound of a visual in silent mode", () => {
     expect(page.created[0]!.paused).toBe(false);
   });
 
+  it("finds out by itself when the page keeps its events from us", () => {
+    const page = browser();
+    page.run("globalThis.bell = new AudioContext(); bell.dispatchEvent = () => true;");
+    page.tap("bell.resume();");
+    page.later();
+    expect(page.created[0]!.paused).toBe(false);
+    page.run("bell.close();");
+    page.later();
+    expect(page.created[0]!.paused).toBe(true);
+    // Closed for good: a resume, which fails, starts nothing.
+    page.tap("bell.resume();");
+    expect(page.created[0]!.paused).toBe(true);
+  });
+
   it("comes back by itself when the system interrupted the page's sound and lets it run again", () => {
     const page = browser();
     page.tap("globalThis.bell = new AudioContext(); bell.resume();");
     page.run("bell.suspend();");
-    page.later();
     expect(page.created[0]!.paused).toBe(true);
     page.run("bell.resume();");
     expect(page.created[0]!.paused).toBe(false);
@@ -285,7 +296,6 @@ describe("sound of a visual in silent mode", () => {
     expect(thrown).toBeInstanceOf(RangeError);
     expect((thrown as Error).message).toBe("The sample rate is not supported.");
     // The quiet element, started for it, is paused again.
-    page.later();
     expect(page.created[0]!.paused).toBe(true);
     // A resume on something that is not a context, or a call without new, fails as before.
     expect(page.tap("try { AudioContext.prototype.resume.call({}); 'none' } catch (error) { error.constructor.name }")).toBe("TypeError");
