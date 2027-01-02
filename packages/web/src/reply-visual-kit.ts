@@ -6,17 +6,29 @@ import { VISUAL_PALETTE } from "./visual-palette.js";
  *
  * A visual is an ordinary web page. The server sends a short preamble and then
  * the file's own bytes, unparsed: the console's colours as CSS variables, a
- * small base, the host script and, for a fragment, the kit. A file that starts
- * as a whole document (`<!doctype`, `<html`, `<head` or `<body`) keeps its own
- * styling and receives only the colours, the base and the script.
+ * small base with the space and type scale, the host script and, for a
+ * fragment, the kit and its behaviours. A file that starts as a whole document
+ * (`<!doctype`, `<html`, `<head` or `<body`) keeps its own styling and
+ * receives only the colours, the base and the script.
  *
  * Nothing here guards anything. The boundary is the frame's sandbox and the
  * response's policy (`server.ts`); this is help for whoever writes the page.
  */
 
 /**
- * The optional kit, as prototyped. Inside `@layer kit`, so any CSS the page
- * writes wins over it.
+ * The optional kit: the design system an agent writes a fragment with (the
+ * `mono-agent-visuals` guide lists its parts). Data parts for figures, bars,
+ * charts and timelines; `.doc` and text parts for long pages; parts that
+ * explain structure (`.steps`, `.flow`, `.tree`, `.layers`, `.matrix`,
+ * `.compare`, `.check`, `.kv`); `.parts`, `.spark` and `.units`; controls;
+ * `.tabs`, `.stepper`, `.quiz` (enhanced by `VISUAL_KIT_JS`) and `.deck`.
+ * Quiet and flat: colour comes from the tokens and tones (`--tone`, mixed
+ * into transparency for soft fills), so it follows every theme and scheme.
+ *
+ * Inside `@layer kit`, so any CSS the page writes wins over it. Pages stored
+ * before the design system define their own `.seg`, `.kpi`, `.stack`, `.key`,
+ * `.row`, `.track`, `.fill`, `.sub` and `.est`; the kit leaves those names
+ * alone except `.seg`, where it sets only layout such pages set themselves.
  */
 export const VISUAL_KIT_CSS = `@layer kit {
 *, ::before, ::after { box-sizing: border-box; }
@@ -104,9 +116,152 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 .timeline b, .timeline p { grid-column: 3; }
 .timeline b { font-weight: 600; }
 .timeline p { color: var(--text-soft); font-size: 12px; }
+:where(blockquote) { margin: 0; padding-left: 14px; border-left: 3px solid var(--line-strong); color: var(--text-soft); }
+:where(code, kbd, pre) { font-family: var(--font-mono); font-size: 0.875em; }
+:where(code) { padding: 1px 5px; background: var(--surface-subtle); border-radius: 5px; }
+:where(kbd) { padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 5px; }
+:where(pre) { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--surface-subtle); border-radius: var(--radius-sm); line-height: 1.5; }
+:where(pre code) { padding: 0; background: none; font-size: 1em; }
+:where(hr) { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--line); }
+:where(ul:not([class]), ol:not([class])) { margin: 0; padding-left: 1.3em; }
+:where(ul:not([class]), ol:not([class])) > :where(li + li) { margin-top: var(--space-1); }
+:where(figure:not([class]):has(> figcaption)) { display: flex; flex-direction: column; gap: var(--space-2); }
+:where(figcaption) { color: var(--text-muted); font-size: var(--text-sm); }
+.doc { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-lg); line-height: 1.6; }
+.doc > :where(section), :is(.deck, .tabs, .stepper) > :where(section), .compare > * { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.doc > * + :is(section, h2) { margin-top: var(--space-5); }
+:where(.doc, .doc > section, .deck > section, .tabs > section, .stepper > section, .compare > *) > :where(button, select) { align-self: flex-start; }
+.doc section > * + h3 { margin-top: var(--space-2); }
+:where(.doc, .deck, .tabs, .stepper, .compare, .split) :is(h1, h2, h3) { margin: 0; color: var(--text); font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; text-wrap: balance; }
+:where(.doc, .deck, .tabs, .stepper, .compare, .split) h1 { font-size: var(--text-2xl); }
+:where(.doc, .deck, .tabs, .stepper, .compare, .split) h2 { font-size: var(--text-xl); }
+:where(.doc, .deck, .tabs, .stepper, .compare, .split) h3 { font-size: var(--text-lg); }
+.doc :is(p, h1, h2, h3, blockquote, ul:not([class]), ol:not([class])):not(.callout) { max-width: 68ch; }
+.kicker { color: var(--text-muted); font-size: var(--text-sm); font-weight: 600; line-height: 1.4; }
+.kicker + * { margin-top: calc(-1 * var(--space-1)); }
+.lead { color: var(--text-soft); font-size: var(--text-lg); line-height: 1.5; text-wrap: pretty; }
+.doc .lead, .deck .lead { font-size: var(--text-xl); line-height: 1.45; }
+.callout { padding: var(--space-3) var(--space-4); color: var(--text); background: color-mix(in srgb, var(--tone, var(--accent)) 11%, transparent); border-radius: var(--radius-sm); }
+.callout > b:first-child { display: block; color: var(--tone, var(--accent-strong)); }
+.pull { color: var(--text-soft); font-size: var(--text-lg); line-height: 1.45; }
+.pull b { display: block; color: var(--tone, var(--text)); font-size: var(--text-3xl); font-weight: 650; line-height: 1.15; letter-spacing: -0.02em; }
+.source { color: var(--text-muted); font-size: var(--text-sm); line-height: 1.5; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: var(--space-4) var(--space-5); align-items: start; }
+.split > * { min-width: 0; }
+.split > :where(div) { display: flex; flex-direction: column; gap: var(--space-3); }
+.mark { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; color: var(--on-accent); background: var(--tone, var(--accent)); border-radius: 99px; font-size: var(--text-xs); font-style: normal; font-weight: 650; line-height: 1; vertical-align: 0.1em; }
+figure:has(> .mark) { position: relative; }
+figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); translate: -50% -50%; }
+.chart > .mark { grid-area: 2 / 2 / 3 / 3; }
+.hot { background-color: var(--accent-soft); border-color: var(--accent); }
+.timeline > .hot, .bars > .hot { --tone: var(--accent); background: none; }
+.timeline > .hot b { color: var(--accent-strong); }
+.steps { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.steps > li { position: relative; min-height: 26px; padding-left: 38px; counter-increment: step; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; color: var(--tone, var(--accent-strong)); background: color-mix(in srgb, var(--tone, var(--accent)) 14%, transparent); border-radius: 50%; font-size: var(--text-sm); font-weight: 650; }
+.steps > li > b { display: block; }
+.steps p { color: var(--text-soft); }
+.steps > .hot { background: none; }
+.steps > .hot::before { color: var(--on-accent); background: var(--accent); }
+.flow { display: flex; gap: 28px; margin: 0; padding: 0; list-style: none; font-size: var(--text-md); line-height: 1.4; }
+.flow > li { position: relative; flex: 1 1 0; min-width: 0; padding: var(--space-3); color: var(--text); background-color: color-mix(in srgb, var(--tone, transparent) 10%, transparent); border: 1px solid var(--tone, var(--line-strong)); border-radius: var(--radius-sm); }
+.flow > li + li::before { content: "\\2192"; content: "\\2192" / ""; position: absolute; top: 50%; left: -28px; width: 28px; translate: 0 -50%; color: var(--text-muted); text-align: center; }
+.flow > li > b { display: block; }
+.flow small { display: block; }
+.flow > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
+@media (max-width: 599px) {
+  .flow { flex-direction: column; gap: 20px; }
+  .flow > li { padding: var(--space-2) var(--space-3); }
+  .flow > li > b { display: inline; margin-right: var(--space-2); }
+  .flow small { display: inline; }
+  .flow > li + li::before { content: "\\2193"; content: "\\2193" / ""; top: -20px; left: 0; width: 100%; height: 20px; translate: none; line-height: 20px; }
+}
+.tree, .tree ul { margin: 0; padding: 0; list-style: none; line-height: 1.5; }
+.tree ul { margin-left: 7px; }
+.tree ul > li { position: relative; padding-left: 20px; }
+.tree ul > li::before { content: ""; position: absolute; left: 0; top: 0; width: 13px; height: 0.75em; border: solid var(--line-strong); border-width: 0 0 1px 1px; }
+.tree ul > li:not(:last-child)::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--line-strong); }
+.tree small { color: var(--text-muted); }
+.tree .hot { background: none; color: var(--accent-strong); font-weight: 650; }
+.layers { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; font-size: var(--text-md); }
+.layers > li { padding: 10px var(--space-4); color: var(--text-soft); background-color: color-mix(in srgb, var(--tone, var(--text-muted)) 10%, transparent); border: 1px solid color-mix(in srgb, var(--tone, var(--text-muted)) 24%, transparent); border-radius: var(--radius-sm); }
+.layers b { margin-right: var(--space-2); color: var(--text); }
+.layers > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
+.matrix { display: grid; grid-template-columns: 22px repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(84px, auto)) auto; gap: var(--space-1); font-size: var(--text-md); line-height: 1.4; }
+.matrix::before, .matrix::after { color: var(--text-muted); font-size: var(--text-sm); font-weight: 600; text-align: center; }
+.matrix::before { content: var(--y, "") " \\2192"; grid-area: 1 / 1 / 3 / 2; writing-mode: vertical-rl; rotate: 180deg; }
+.matrix::after { content: var(--x, "") " \\2192"; grid-area: 3 / 2 / 4 / 4; padding-top: var(--space-1); }
+.matrix > * { min-width: 0; margin: 0; padding: var(--space-3); background-color: var(--surface-subtle); border: 1px solid transparent; border-radius: var(--radius-sm); }
+.matrix > :nth-child(1) { grid-area: 1 / 2; } .matrix > :nth-child(2) { grid-area: 1 / 3; }
+.matrix > :nth-child(3) { grid-area: 2 / 2; } .matrix > :nth-child(4) { grid-area: 2 / 3; }
+.matrix > * > b { display: block; }
+.matrix > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: var(--space-3); }
+.compare > * { margin: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.compare > .hot { border-color: var(--accent); }
+.check { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.check > li { position: relative; padding-left: 24px; color: var(--text); }
+.check > li::before { content: "\\2022"; content: "\\2022" / ""; position: absolute; left: 0; width: 16px; color: var(--tone, var(--text-muted)); font-weight: 700; text-align: center; }
+.check > .good::before { content: "\\2713"; content: "\\2713" / "Yes:"; }
+.check > .bad::before { content: "\\2715"; content: "\\2715" / "No:"; }
+.check > .warn::before { content: "!"; content: "!" / "Caution:"; }
+.kv { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); margin: 0; }
+.kv > dt, .kv > dd { margin: 0; padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+.kv > dt { padding-right: var(--space-4); color: var(--text); font-weight: 600; }
+.kv > dd { color: var(--text-soft); }
+.kv > :is(dt, dd):nth-child(-n+2) { border-top: 0; }
+@media (max-width: 479px) {
+  .kv { grid-template-columns: minmax(0, 1fr); }
+  .kv > dt { padding-bottom: 2px; }
+  .kv > dd { padding-top: 0; border-top: 0; }
+  .kv > dd + dt, .kv > dt:first-child { padding-top: var(--space-2); }
+}
+.parts { display: flex; max-width: 640px; gap: 2px; font-size: var(--text-sm); line-height: 1.3; }
+.parts > i { flex: var(--v) 1 0; min-width: 2px; overflow: hidden; color: var(--text-soft); font-style: normal; white-space: nowrap; text-overflow: ellipsis; transition: flex-grow 0.2s ease-out; }
+.parts > i::before { content: ""; display: block; height: 14px; margin-bottom: 6px; background: var(--tone, var(--accent)); }
+.parts > i:first-child::before { border-radius: 3px 0 0 3px; }
+.parts > i:last-child::before { border-radius: 0 3px 3px 0; }
+.parts b { color: var(--text); font-weight: 650; }
+.bar, .bars li::after { transition: width 0.2s ease-out; }
+.spark { display: inline-block; width: 64px; height: 1.25em; vertical-align: -0.2em; overflow: visible; }
+.spark * { fill: none; stroke: var(--tone, var(--accent)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.units { --d: 14px; display: inline-block; width: calc(var(--n) * var(--d)); max-width: 100%; height: 10px; vertical-align: middle; background: linear-gradient(90deg, var(--tone, var(--accent)) calc(var(--on) * var(--d)), var(--line-strong) 0); mask: radial-gradient(circle closest-side, black 92%, transparent) 0 0 / var(--d) 10px repeat-x; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs > section[data-tab] + section[data-tab], .stepper > section + section { margin-top: var(--space-5); }
+.tabs:not([data-kit]) > section[data-tab]::before { content: attr(data-tab); color: var(--text-soft); font-size: var(--text-sm); font-weight: 600; }
+:is(.tabs, .stepper)[data-kit] { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-4); }
+:is(.tabs, .stepper)[data-kit] > section { grid-area: 2 / 1; margin: 0; }
+.stepper[data-kit] > section { grid-row: 1; }
+:is(.tabs, .stepper)[data-kit] > [inert] { visibility: hidden; }
+.tabs > [role="tablist"] { display: flex; flex-wrap: wrap; column-gap: var(--space-5); border-bottom: 1px solid var(--line); }
+.tabs > [role="tablist"] > button { margin-bottom: -1px; padding: 0 2px; color: var(--text-soft); background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: var(--text-md); }
+.tabs > [role="tablist"] > [aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 650; }
+[data-kit-bar] { display: flex; align-items: center; gap: var(--space-3); color: var(--text-soft); font-size: var(--text-md); }
+[data-kit-bar] > [aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.quiz:has(> button[data-right]) { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.quiz:has(> button[data-right]) > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
+.quiz > [data-kit-picked] { border-color: var(--danger); background: var(--danger-soft); }
+.quiz[data-kit="done"] > [data-right] { border-color: var(--success); background: color-mix(in srgb, var(--success) 13%, transparent); }
+.quiz[data-kit="done"] > button::before { content: "\\2715"; content: "\\2715" / ""; margin-right: var(--space-2); color: var(--danger); font-weight: 700; }
+.quiz[data-kit="done"] > [data-right]::before { content: "\\2713"; content: "\\2713" / ""; color: var(--success); }
+.quiz[data-kit="done"] > button:not([data-kit-picked], [data-right])::before { content: none; }
+.quiz > [role="status"]:empty, .quiz > .why[hidden] { display: none; }
+.quiz > [role="status"] { font-weight: 650; }
+.quiz > .why { color: var(--text-soft); }
+.deck { display: flex; flex-direction: column; gap: var(--space-4); font-size: var(--text-lg); line-height: 1.5; counter-reset: slide; }
+.deck > section { position: relative; aspect-ratio: 16 / 10; padding: var(--space-6) var(--space-6) var(--space-7); border: 1px solid var(--line); border-radius: var(--radius-md); counter-increment: slide; }
+.deck > section::after { content: counter(slide); position: absolute; right: var(--space-4); bottom: var(--space-3); color: var(--text-muted); font-size: var(--text-xs); }
+.deck > section > h2 { font-size: var(--text-2xl); }
+.deck > section { justify-content: center; gap: var(--space-4); }
+.deck > section.title h2, .deck > section.big h2 { font-size: var(--text-3xl); line-height: 1.15; letter-spacing: -0.02em; }
+.deck > section.big h2 { max-width: 24ch; }
+@media (max-width: 599px) {
+  .deck > section { aspect-ratio: auto; padding: var(--space-5) var(--space-4) var(--space-6); }
+  .deck > section:is(.title, .big) { min-height: 220px; }
+}
 /* A wide page (the Expand sheet, never the text column): charts take the width and grow taller. */
 @media (min-width: 900px) {
-  .chart, .bars { max-width: none; }
+  .chart, .bars, .parts { max-width: none; }
   .chart .y, .chart svg { height: clamp(var(--h, 200px), 30vw, 360px); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -114,16 +269,21 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 }
 @media (forced-colors: active) {
   .bar, .bars li::after, .tag, .timeline li::before, .legend li::before { border: 1px solid; }
+  .parts > i::before, .mark, .steps > li::before, .callout, .layers > li, .matrix > * { border: 1px solid; }
+  .hot, .tabs > [role="tablist"] > [aria-selected="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
+  .units { forced-color-adjust: none; background: linear-gradient(90deg, CanvasText calc(var(--on) * var(--d)), GrayText 0); }
 }
 }`;
 
 /**
  * Every visual, kit or not: follow the console's scheme so the frame stays
- * transparent, a 4px safe edge (the console pulls the frame out by the same
+ * transparent, the space and type scale (`--space-1`…`--space-7`,
+ * `--text-xs`…`--text-3xl`), a 4px safe edge (the console pulls the frame out by the same
  * 4px) and defaults a page overrides without effort. A nested page fills its
  * width with no border until the page says otherwise.
  */
 export const VISUAL_BASE_CSS = `:root { color-scheme: light dark; }
+:root { --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px; --text-xs: 11px; --text-sm: 12px; --text-md: 14px; --text-lg: 16px; --text-xl: 19px; --text-2xl: 24px; --text-3xl: clamp(28px, 6vw, 36px); }
 html { padding: 4px; overflow-y: hidden; }
 :where(html) { color: var(--text); font-family: var(--font-sans); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 :where(body) { margin: 0; }
@@ -572,6 +732,148 @@ export const VISUAL_FRAME_JS = `(() => {
   });
 })();`;
 
+/**
+ * The kit's three behaviours, so a fragment's author writes no script for
+ * them: `.tabs` (direct `section[data-tab]` children) becomes a WAI-ARIA tab
+ * list, `.stepper` (two or more direct `section` children and nothing else)
+ * shows one section at a time with Back, "n of m" and Next, and `.quiz` (a
+ * direct `button[data-right]`) marks a choice right or wrong in words and
+ * colour and then shows its `.why`.
+ *
+ * Progressive enhancement only. It runs in a fragment, where the kit's style
+ * is live, never in a whole document or in the PDF export's paper frame (and
+ * the pages nested in it), and only on exactly that markup: anything else with
+ * these class names is left alone. Unenhanced, every panel, step and slide
+ * stays in order on the page, tab labels shown as headings.
+ *
+ * Hidden panels keep their place in one grid cell (`inert`, not displayed
+ * away), so the page is as tall as its tallest panel and a switch never
+ * changes its height. It ships in the host script's element, so nested pages
+ * get it the same way.
+ */
+export const VISUAL_KIT_JS = `(() => {
+  const installed = Symbol.for("mono-visual-kit");
+  if (document[installed]) return;
+  document[installed] = true;
+  const script = document.currentScript;
+  if (document.querySelector("style[data-mono-visual-kit]") === null) return;
+  if (window.name === "${PAPER_FRAME_NAME}" || (script !== null && script.dataset.paper !== undefined)) return;
+  let ids = 0;
+  const id = (element) => element.id || (element.id = "mono-kit-" + (ids += 1));
+  const make = (name, text) => {
+    const element = document.createElement(name);
+    if (name === "button") element.type = "button";
+    if (text) element.textContent = text;
+    return element;
+  };
+  // Two or more children, every one of them a section.
+  const sections = (box) => {
+    const children = [...box.children];
+    return children.length > 1 && children.every((child) => child.localName === "section") ? children : null;
+  };
+  const typing = (target) => target.closest("input, select, textarea, [contenteditable]") !== null;
+  const tabs = (box) => {
+    const panels = sections(box);
+    if (panels === null || !panels.every((panel) => panel.hasAttribute("data-tab"))) return;
+    const list = make("div");
+    list.setAttribute("role", "tablist");
+    const buttons = panels.map((panel) => {
+      const tab = make("button", panel.dataset.tab);
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", id(panel));
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", id(tab));
+      panel.tabIndex = 0;
+      list.append(tab);
+      return tab;
+    });
+    const select = (index, focus) => {
+      buttons.forEach((tab, at) => {
+        tab.setAttribute("aria-selected", String(at === index));
+        tab.tabIndex = at === index ? 0 : -1;
+        panels[at].inert = at !== index;
+      });
+      if (focus) buttons[index].focus();
+    };
+    list.addEventListener("click", (event) => {
+      const at = buttons.indexOf(event.target.closest("[role=tab]"));
+      if (at >= 0) select(at, false);
+    });
+    list.addEventListener("keydown", (event) => {
+      const at = buttons.indexOf(event.target);
+      const last = buttons.length - 1;
+      const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: last }[event.key];
+      if (at < 0 || to === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      select(to > last ? 0 : to < 0 ? last : to, true);
+    });
+    box.prepend(list);
+    box.dataset.kit = "";
+    select(0, false);
+  };
+  const stepper = (box) => {
+    const panels = sections(box);
+    if (panels === null) return;
+    const back = make("button", "Back");
+    const next = make("button", "Next");
+    const count = make("span");
+    count.setAttribute("role", "status");
+    const bar = make("div");
+    bar.dataset.kitBar = "";
+    bar.append(back, count, next);
+    let at = 0;
+    const go = (to) => {
+      at = Math.max(0, Math.min(panels.length - 1, to));
+      panels.forEach((panel, index) => { panel.inert = index !== at; });
+      count.textContent = (at + 1) + " of " + panels.length;
+      back.setAttribute("aria-disabled", String(at === 0));
+      next.setAttribute("aria-disabled", String(at === panels.length - 1));
+    };
+    back.addEventListener("click", () => go(at - 1));
+    next.addEventListener("click", () => go(at + 1));
+    box.addEventListener("keydown", (event) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (step === undefined || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || typing(event.target)) return;
+      event.preventDefault();
+      go(at + step);
+    });
+    box.append(bar);
+    box.dataset.kit = "";
+    go(0);
+  };
+  const quiz = (box) => {
+    const choices = [...box.children].filter((child) => child.localName === "button");
+    if (!choices.some((choice) => choice.hasAttribute("data-right"))) return;
+    const question = [...box.children].find((child) => child.localName === "p" && !child.classList.contains("why"));
+    box.setAttribute("role", "group");
+    if (question) box.setAttribute("aria-labelledby", id(question));
+    const why = [...box.children].filter((child) => child.classList.contains("why"));
+    for (const part of why) part.hidden = true;
+    const result = make("p");
+    result.setAttribute("role", "status");
+    choices.at(-1).after(result);
+    box.dataset.kit = "";
+    const answer = choices.filter((choice) => choice.hasAttribute("data-right")).map((choice) => choice.textContent.trim()).join(" or ");
+    box.addEventListener("click", (event) => {
+      const choice = event.target.closest("button");
+      if (box.dataset.kit === "done" || choice === null || !choices.includes(choice)) return;
+      box.dataset.kit = "done";
+      const right = choice.hasAttribute("data-right");
+      if (!right) choice.dataset.kitPicked = "";
+      for (const each of choices) each.setAttribute("aria-disabled", "true");
+      result.className = right ? "good" : "bad";
+      result.textContent = right ? "Right." : "Not quite. The answer is " + answer + ".";
+      for (const part of why) part.hidden = false;
+    });
+  };
+  // Before the host script measures the page for the first time.
+  document.addEventListener("DOMContentLoaded", () => {
+    for (const box of document.querySelectorAll(".tabs")) tabs(box);
+    for (const box of document.querySelectorAll(".stepper")) stepper(box);
+    for (const box of document.querySelectorAll(".quiz")) quiz(box);
+  });
+})();`;
+
 /** Names a visual reads, as CSS custom properties. */
 export const VISUAL_TOKEN_NAMES = [
   "--page", "--text", "--text-soft", "--text-muted", "--surface", "--surface-subtle", "--line", "--line-strong",
@@ -703,7 +1005,7 @@ export function replyVisualPreamble(theme: WebTheme, wholeDocument: boolean): st
     ? `<template data-mono-visual-kit><style>${VISUAL_KIT_CSS}</style></template>`
     : `<style data-mono-visual-kit>${VISUAL_KIT_CSS}</style>`;
   return `<!doctype html><style data-mono-visual>${colours}\n${VISUAL_BASE_CSS}</style>${kit}`
-    + `<script data-mono-visual data-theme="${theme}">${VISUAL_FRAME_JS}</script>`;
+    + `<script data-mono-visual data-theme="${theme}">${VISUAL_FRAME_JS}\n${VISUAL_KIT_JS}</script>`;
 }
 
 /**
