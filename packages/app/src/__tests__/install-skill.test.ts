@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -73,6 +74,20 @@ describe("installComposerSkill", () => {
   });
 });
 
+async function projectCommand(dir: string, exit: number, ...flags: string[]): Promise<string> {
+  const previous = process.cwd();
+  const out: string[] = [];
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(chunk => { out.push(String(chunk)); return true; });
+  try {
+    process.chdir(dir);
+    expect(await runCli(["install-skill", "--project", ...flags])).toBe(exit);
+    return out.join("");
+  } finally {
+    process.chdir(previous);
+    stdout.mockRestore();
+  }
+}
+
 describe("runCli install-skill --project --check --json", () => {
   it("emits a flat JSON drift envelope with per-skill state and no ANSI", async () => {
     const projectDir = await tempHome();
@@ -103,6 +118,50 @@ describe("runCli install-skill --project --check --json", () => {
     }
   });
 
+  it("checks and migrates a v1 1.2.0 install with only configure and memory", async () => {
+    const dir = await realpath(await tempHome());
+    const root = join(dir, "skills");
+    const old = {
+      "mono-agent-configure": "# Previous setup instructions\n",
+      "mono-agent-memory": "# Previous memory instructions\n",
+    };
+    const skills: Record<string, { sha256: string }> = {};
+    for (const [name, body] of Object.entries(old)) {
+      await mkdir(join(root, name), { recursive: true });
+      await writeFile(join(root, name, "SKILL.md"), body);
+      skills[name] = { sha256: createHash("sha256").update(body).digest("hex") };
+    }
+    const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
+    const original = JSON.stringify({ schema: "mono-agent.managed-project-skills.v1", version: "1.2.0", skills });
+    await writeFile(ledger, original);
+    const notes = join(root, "mono-agent-configure", "notes.md");
+    await writeFile(notes, "keep");
+
+    const report = JSON.parse(await projectCommand(dir, 1, "--check", "--json"));
+    expect(report).toEqual({ ok: false, skills: [
+      ["mono-agent-memory", "stale"], ["mono-agent-browser", "missing"],
+      ["mono-agent-visuals", "missing"], ["mono-agent-configure", "retired-managed"],
+    ].map(([name, status]) => ({ name, status, path: join(root, name!, "SKILL.md") })) });
+    expect(await readFile(ledger, "utf8")).toBe(original);
+
+    await projectCommand(dir, 0, "--update");
+    const migrated = JSON.parse(await readFile(ledger, "utf8"));
+    expect(migrated.schema).toBe("mono-agent.managed-project-skills.v2");
+    expect(Object.keys(migrated.skills).sort()).toEqual(Object.keys(BUNDLED_PROJECT_SKILLS).sort());
+    for (const [name, files] of Object.entries(BUNDLED_PROJECT_SKILLS)) {
+      expect(await readFile(join(root, name, "SKILL.md"), "utf8")).toBe(files["SKILL.md"]);
+    }
+    expect(await exists(join(root, "mono-agent-configure", "SKILL.md"))).toBe(false);
+    expect(await readFile(notes, "utf8")).toBe("keep");
+    const backups = join(root, ".mono-agent-backups");
+    const backup = join(backups, (await readdir(backups))[0]!);
+    expect(await readFile(join(backup, ".mono-agent-managed.json"), "utf8")).toBe(original);
+    for (const [name, body] of Object.entries(old)) {
+      expect(await readFile(join(backup, name, "SKILL.md"), "utf8")).toBe(body);
+    }
+    expect(JSON.parse(await projectCommand(dir, 0, "--check", "--json")).ok).toBe(true);
+  });
+
   it("lists drift by file in text and validation, retaining the per-skill JSON and error envelopes", async () => {
     const dir = await realpath(await tempHome());
     await initMonoAgentFolder({ dir });
@@ -117,19 +176,7 @@ describe("runCli install-skill --project --check --json", () => {
     const context = async () => (await validateMonoAgentFolder({
       cwd: dir, configPath: join(dir, "mono-agent.config.json"), env: {}, liveness: false, allowFilesystemWrites: false,
     })).sections.find(section => section.id === "context")!;
-    const check = async (...flags: string[]) => {
-      const previous = process.cwd();
-      const out: string[] = [];
-      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(chunk => { out.push(String(chunk)); return true; });
-      try {
-        process.chdir(dir);
-        expect(await runCli(["install-skill", "--project", "--check", ...flags])).toBe(1);
-        return out.join("");
-      } finally {
-        process.chdir(previous);
-        stdout.mockRestore();
-      }
-    };
+    const check = (...flags: string[]) => projectCommand(dir, 1, "--check", ...flags);
     const report = await context();
     expect(report.status).toBe("waiting");
     for (const text of [await check(), report.details.join("\n")]) {
@@ -147,7 +194,7 @@ describe("runCli install-skill --project --check --json", () => {
       ok: false, error: { code: "project-skills-check-failed", message: expect.stringContaining("Invalid JSON") },
     });
     const invalid = await context();
-    expect(invalid.status).toBe("error");
+    expect(invalid.status).toBe("waiting");
     expect(invalid.details.join("\n")).toContain("Invalid JSON");
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { safeRebuildMemoryIndex } from "@mono-agent/memory/bujo";
 
+import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import { initMonoAgentFolder } from "../setup/init.js";
+import { PROJECT_SKILL_MANIFEST_PATH } from "../skills/project-skills.js";
 import { ensureStartable } from "../service/start-preflight.js";
 import { parseCliArgs } from "../cli/cli-args.js";
 
@@ -75,6 +78,38 @@ describe("ensureStartable (start/restart preflight gate)", () => {
     } else {
       expect.fail("expected a validation failure");
     }
+  });
+
+  it.each([
+    ["malformed ledger", "Invalid JSON"],
+    ["newer bundle", "is newer than"],
+    ["symlinked skills", "real directory"],
+    ["group-writable skills", "group/world writable"],
+  ] as const)("keeps managed skill inspection advisory with %s", async (problem, reason) => {
+    await initMonoAgentFolder({ dir });
+    const skills = join(dir, "skills");
+    const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
+    if (problem === "malformed ledger") {
+      await writeFile(ledger, "not JSON");
+    } else if (problem === "newer bundle") {
+      const manifest = JSON.parse(await readFile(ledger, "utf8"));
+      await writeFile(ledger, JSON.stringify({ ...manifest, version: "99.0.0" }));
+    } else if (problem === "symlinked skills") {
+      const moved = join(dir, "moved-skills");
+      await rename(skills, moved);
+      await symlink(moved, skills, "dir");
+    } else {
+      await chmod(skills, 0o770);
+    }
+
+    const configPath = join(dir, "mono-agent.config.json");
+    const report = await validateMonoAgentFolder({ cwd: dir, configPath, env: {}, liveness: false });
+    const context = report.sections.find(section => section.id === "context")!;
+    expect(context.status).toBe("waiting");
+    expect(context.details.join("\n")).toContain(reason);
+    expect(context.details.join("\n")).toContain("mono-agent install-skill --project --check");
+    expect(report.structurallyValid).toBe(true);
+    expect(await ensureStartable({ configPath }, {}, { cwd: dir })).toEqual({ ok: true });
   });
 
   it("does not block existing starts solely for duplicate keys", async () => {

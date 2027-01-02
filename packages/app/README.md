@@ -650,7 +650,9 @@ Project `--check` and `validate` name affected files. `--check --json` reports
 one status per skill with the `SKILL.md` path. Unchanged files stay current
 across bundle versions. Explicit `--update` migrates a single-file v1 ledger
 to v2 even when nothing else changes. Keep the v1 backup for recovery; do not
-use older binaries for v2 maintenance. Invalid or newer ledgers fail closed.
+use older binaries for v2 maintenance. Invalid or newer ledgers stop `init`,
+project `--check` and `--update`. Validation reports a managed-skill inspection
+failure as `waiting`, so it does not prevent startup or settings recovery.
 
 The updater adds missing files and replaces or drops only recorded, unchanged
 copies. It backs up the ledger and affected files under

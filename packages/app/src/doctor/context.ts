@@ -113,8 +113,10 @@ export async function contextSection(config: MonoAgentConfig, cwd: string, setti
       }
     }
   } catch (error) {
-    status = "error";
-    details.push(`Managed project skills: ${error instanceof Error ? error.message : String(error)}`);
+    // Maintenance failures must not block startup or settings recovery. Keep
+    // independent errors (such as a missing selected skill) intact.
+    warn(`Managed project skills: ${error instanceof Error ? error.message : String(error)} ` +
+      "Run `mono-agent install-skill --project --check`.");
   }
 
   return { id: "context", label: "Context & skills", status, details };
