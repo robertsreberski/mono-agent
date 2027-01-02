@@ -36,6 +36,8 @@ const PANEL = ":is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]";
 const HEADED = `:where(.doc, .deck, .compare, .split, ${PANEL})`;
 
 export const VISUAL_KIT_CSS = `@layer kit {
+/* Base, for every fragment. These rules, and the data parts after them, predate the design system: pages
+   written against them must keep their look. */
 *, ::before, ::after { box-sizing: border-box; }
 :root { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular-nums; overflow-wrap: break-word; -webkit-font-smoothing: antialiased; }
 body { display: flex; flex-direction: column; gap: 14px; }
@@ -64,6 +66,7 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
   input[type="range"] { height: 44px; }
   summary { padding-block: 12px; }
 }
+/* Data parts: headline figures, tones, bars, a line chart, a legend, a timeline. */
 .grid { --fit: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(var(--min, 150px) * var(--fit)), 100%), 1fr)); gap: 16px 20px; }
 @media (max-width: 340px) { .grid { --fit: 0.85; column-gap: 14px; } }
 .card { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); }
@@ -137,6 +140,8 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 :where(.doc :is(ul, ol):not([class]) > li + li) { margin-top: var(--space-1); }
 :where(.doc figure:not([class]):has(> figcaption)) { display: flex; flex-direction: column; gap: var(--space-2); }
 :where(.doc figcaption) { color: var(--text-muted); font-size: var(--text-sm); }
+/* A long page and its text parts. Related things sit 12px apart; a section starts a new group, and so does
+   whatever follows one. */
 .doc { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-lg); line-height: 1.6; }
 .doc > :where(section), .deck > :where(section), .compare > *, ${PANEL} { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .doc > * + :is(section, h2), .doc > section + * { margin-top: var(--space-5); }
@@ -163,22 +168,24 @@ ${HEADED} h2 { font-size: var(--text-xl); }
 figure:has(> .mark) { position: relative; }
 figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); translate: -50% -50%; }
 .chart > .mark { grid-area: 2 / 2 / 3 / 3; }
-.hot { background-color: var(--accent-soft); border-color: var(--accent); }
-.timeline > .hot, .bars > .hot { --tone: var(--accent); background: none; }
-.timeline > .hot b { color: var(--accent-strong); }
+/* The one thing to look at. A box, a card or a table row takes the accent's soft fill and line; a bar, an event,
+   a step or a branch has no box and takes the accent itself. */
+.hot, :is(.flow, .layers, .matrix, .compare) > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
+:is(.timeline, .bars, .steps) > .hot, .tree .hot { background: none; }
+:is(.timeline, .bars) > .hot { --tone: var(--accent); }
+.timeline > .hot b, .tree .hot { color: var(--accent-strong); }
+/* Parts that explain structure. */
 .steps { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .steps > li { position: relative; min-height: 26px; padding-left: 38px; counter-increment: step; }
 .steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; color: var(--tone, var(--accent-strong)); background: color-mix(in srgb, var(--tone, var(--accent)) 14%, transparent); border-radius: 50%; font-size: var(--text-sm); font-weight: 650; }
 .steps > li > b { display: block; }
 .steps p { color: var(--text-soft); }
-.steps > .hot { background: none; }
 .steps > .hot::before { color: var(--on-accent); background: var(--accent); }
 .flow { display: flex; gap: 28px; margin: 0; padding: 0; list-style: none; font-size: var(--text-md); line-height: 1.4; }
 .flow > li { position: relative; flex: 1 1 0; min-width: 0; padding: var(--space-3); color: var(--text); background-color: color-mix(in srgb, var(--tone, transparent) 10%, transparent); border: 1px solid var(--tone, var(--line-strong)); border-radius: var(--radius-sm); }
 .flow > li + li::before { content: "\\2192"; content: "\\2192" / ""; position: absolute; top: 50%; left: -28px; width: 28px; translate: 0 -50%; color: var(--text-muted); text-align: center; }
 .flow > li > b { display: block; }
 .flow small { display: block; }
-.flow > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
 @media (max-width: 599px) {
   .flow { flex-direction: column; gap: 20px; }
   .flow > li { padding: var(--space-2) var(--space-3); }
@@ -192,23 +199,18 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 .tree ul > li::before { content: ""; position: absolute; left: 0; top: 0; width: 13px; height: 0.75em; border: solid var(--line-strong); border-width: 0 0 1px 1px; }
 .tree ul > li:not(:last-child)::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--line-strong); }
 .tree small { color: var(--text-muted); }
-.tree .hot { background: none; color: var(--accent-strong); font-weight: 650; }
+.tree .hot { font-weight: 650; }
 .layers { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; font-size: var(--text-md); }
 .layers > li { padding: 10px var(--space-4); color: var(--text-soft); background-color: color-mix(in srgb, var(--tone, var(--text-muted)) 10%, transparent); border: 1px solid color-mix(in srgb, var(--tone, var(--text-muted)) 24%, transparent); border-radius: var(--radius-sm); }
 .layers b { margin-right: var(--space-2); color: var(--text); }
-.layers > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
 .matrix { display: grid; grid-template-columns: 22px repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(84px, auto)) auto; gap: var(--space-1); font-size: var(--text-md); line-height: 1.4; }
 .matrix::before, .matrix::after { color: var(--text-muted); font-size: var(--text-sm); font-weight: 600; text-align: center; }
 .matrix::before { content: var(--y, "") " \\2192"; grid-area: 1 / 1 / 3 / 2; writing-mode: vertical-rl; rotate: 180deg; }
 .matrix::after { content: var(--x, "") " \\2192"; grid-area: 3 / 2 / 4 / 4; padding-top: var(--space-1); }
 .matrix > * { min-width: 0; margin: 0; padding: var(--space-3); background-color: var(--surface-subtle); border: 1px solid transparent; border-radius: var(--radius-sm); }
-.matrix > :nth-child(1) { grid-area: 1 / 2; } .matrix > :nth-child(2) { grid-area: 1 / 3; }
-.matrix > :nth-child(3) { grid-area: 2 / 2; } .matrix > :nth-child(4) { grid-area: 2 / 3; }
 .matrix > * > b { display: block; }
-.matrix > .hot { background-color: var(--accent-soft); border-color: var(--accent); }
 .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: var(--space-3); }
 .compare > * { margin: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); }
-.compare > .hot { border-color: var(--accent); }
 .check { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .check > li { position: relative; padding-left: 24px; color: var(--text); }
 .check > li::before { content: "\\2022"; content: "\\2022" / ""; position: absolute; left: 0; width: 16px; color: var(--tone, var(--text-muted)); font-weight: 700; text-align: center; }
@@ -226,6 +228,7 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
   .kv > dd { padding-top: 0; border-top: 0; }
   .kv > dd + dt, .kv > dt:first-child { padding-top: var(--space-2); }
 }
+/* More data parts: part of a whole, a sparkline, units; then the controls. */
 .parts { display: flex; max-width: 640px; gap: 2px; font-size: var(--text-sm); line-height: 1.3; }
 .parts > i { flex: var(--v) 1 0; min-width: 2px; overflow: hidden; color: var(--text-soft); font-style: normal; white-space: nowrap; text-overflow: ellipsis; transition: flex-grow 0.2s ease-out; }
 .parts > i::before { content: ""; display: block; height: 14px; margin-bottom: 6px; background: var(--tone, var(--accent)); }
@@ -237,9 +240,11 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 .spark * { fill: none; stroke: var(--tone, var(--accent)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .units { display: inline-block; width: min(calc(var(--n) * 14px), 100%); height: 10px; vertical-align: middle; background: linear-gradient(90deg, var(--tone, var(--accent)) calc(var(--on) / var(--n) * 100%), var(--line-strong) 0); mask: radial-gradient(circle closest-side, black 92%, transparent) 0 0 / calc(100% / var(--n)) 100% repeat-x; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
-/* Tabs, stepper and quiz: only what the behaviour script has checked and marked (data-kit-as), so never data-kit="off". */
+/* Tabs, stepper and quiz: only what the behaviour script has checked and marked (data-kit-as, data-kit-panel), so
+   never a widget with data-kit="off". Marked "stacked", in the PDF export, every panel stays in order on the page. */
 :is(.tabs, .stepper)[data-kit-as="stacked"] > [data-kit-panel] + [data-kit-panel] { margin-top: var(--space-5); }
 .tabs[data-kit-as="stacked"] > [data-kit-panel]::before { content: attr(data-tab); color: var(--text-soft); font-size: var(--text-sm); font-weight: 600; }
+/* Enhanced, the panels share one cell and the closed ones only hide: the tallest sets the height, whichever is open. */
 :is(.tabs[data-kit-as="tabs"], .stepper[data-kit-as="stepper"]) { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-4); }
 .tabs[data-kit-as="tabs"] > [data-kit-panel] { grid-area: 2 / 1; }
 .stepper[data-kit-as="stepper"] > [data-kit-panel] { grid-area: 1 / 1; }
@@ -259,19 +264,21 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 .quiz[data-kit-as="quiz"][data-kit-answered] > [data-right]::before { content: "\\2713"; content: "\\2713" / ""; color: var(--success); }
 .quiz[data-kit-as="quiz"] > [data-kit-result] { font-weight: 650; }
 .quiz[data-kit-as="quiz"] > [data-kit-result]:empty { display: none; }
+/* Slides: a quiet frame and a number each; only a title or one-statement slide keeps a tall frame. */
 .deck { display: flex; flex-direction: column; gap: var(--space-4); font-size: var(--text-lg); line-height: 1.5; counter-reset: slide; }
 .deck > section { position: relative; min-height: 240px; padding: var(--space-6) var(--space-6) var(--space-7); gap: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); counter-increment: slide; }
 .deck > section:is(.title, .big) { aspect-ratio: 16 / 10; justify-content: center; }
 .deck > section::after { content: counter(slide); position: absolute; right: var(--space-4); bottom: var(--space-3); color: var(--text-muted); font-size: var(--text-xs); }
 .deck > section > h2 { font-size: var(--text-2xl); }
-.deck > section.title h2, .deck > section.big h2 { font-size: var(--text-3xl); line-height: 1.15; letter-spacing: -0.02em; }
+.deck > section:is(.title, .big) h2 { font-size: var(--text-3xl); line-height: 1.15; letter-spacing: -0.02em; }
 .deck > section.big h2 { max-width: 24ch; }
 .deck > section :is(.chart, .bars, .parts) { max-width: none; }
 @media (max-width: 599px) {
   .deck > section { min-height: 0; padding: var(--space-5) var(--space-4) var(--space-6); }
   .deck > section:is(.title, .big) { aspect-ratio: auto; min-height: 220px; }
 }
-/* However a part is laid out, the hidden attribute keeps it out of view. */
+/* However a part is laid out, the hidden attribute keeps it out of view. The :is() leaves out no element and
+   lends the rule an id's weight, so it beats every rule above and still loses to the page's own CSS. */
 [hidden]:is([hidden], #\\#):not([hidden="until-found" i]) { display: none; }
 /* A wide page (the Expand sheet, never the text column): charts take the width and grow taller. */
 @media (min-width: 900px) {
@@ -287,7 +294,9 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
   .hot, .tabs[data-kit-as="tabs"] > [data-kit-tabs] > [aria-selected="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   .units { forced-color-adjust: none; background: linear-gradient(90deg, CanvasText calc(var(--on) / var(--n) * 100%), GrayText 0); }
 }
-}`;
+}`
+  // The page gets the rules alone: the comments are for this file.
+  .replace(/^\/\*[^]*?\*\/\n/gmu, "");
 
 /**
  * Every visual, kit or not: follow the console's scheme so the frame stays

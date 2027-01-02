@@ -145,7 +145,9 @@ describe("the design system", () => {
     expect(VISUAL_KIT_CSS.startsWith("@layer kit {")).toBe(true);
     expect(VISUAL_KIT_CSS.trimEnd().endsWith("}")).toBe(true);
     expect(VISUAL_KIT_CSS).not.toMatch(/text-shadow|drop-shadow|blur\(|backdrop-filter|@keyframes|#[0-9a-f]{3,6}\b/iu);
-    // Sent in front of every fragment: compressed on the wire, but still counted.
+    // Sent in front of every fragment, compressed on the wire but still counted. The source's comments stay in
+    // the source: the page gets the rules alone.
+    expect(VISUAL_KIT_CSS).not.toContain("/*");
     expect(gzipSync(VISUAL_KIT_CSS).length).toBeLessThan(5_500);
     // The behaviours ship without their comments and indentation: 2.8 KB for unique ids, a named tab list, focus
     // that follows a step, forms left alone, marks the script alone sets, and copies of its parts cleaned.
