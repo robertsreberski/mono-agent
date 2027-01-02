@@ -96,7 +96,7 @@ it.each([false, true])("offers the installed guide through the live skill index 
     expect(runtime).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
       messages: expect.arrayContaining([expect.objectContaining({ content: expect.stringContaining("live sandboxed page") })]),
     }));
-    const guideSentence = "Before writing an `.html` page, load the `mono-agent-visuals` skill once: it holds the design system and the kit.";
+    const guideSentence = "Before writing an `.html` page, load the `mono-agent-visuals` skill once: it has the page rules, the kit's classes and examples to copy.";
     expect(JSON.stringify(runtime.mock.lastCall)).not.toContain(guideSentence);
     const folder = join(skillsRoot, "mono-agent-visuals");
     await mkdir(folder);

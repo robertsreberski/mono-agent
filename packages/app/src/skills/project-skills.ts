@@ -87,7 +87,7 @@ version: ${PROJECT_SKILL_VERSION}
 
 # Visuals in web replies
 
-Read this core first. It is enough for a data visual and for a passable page of any kind. For a good page of another kind, also read the one reference file the table in step 1 names.
+This core applies to every page and is enough for a data visual. For an infographic, a deck, a lesson or an interactive guide, also read the one reference file that the table in step 1 names.
 
 ## 1. Choose the form
 
@@ -103,36 +103,41 @@ Pick the smallest form that shows the point: a sentence for one result, a table 
 
 Each reference is a file inside this skill's folder, whose path you were given when the skill was loaded; in the standard layout it is \`skills/mono-agent-visuals/references/<name>.md\` in the agent folder. Read it with your ordinary file-reading tool before writing that kind of page. If it cannot be read, carry on with this core alone.
 
-Then pick each part by what it must show: comparison → sorted \`.bars\`; change over time → \`.chart\`; dated events → \`.timeline\`; part of a whole → \`.parts\`; process → \`.flow\` (Mermaid if it branches); procedure → \`.steps\`; hierarchy → \`.tree\`; layers of a system → \`.layers\`; two dimensions → \`.matrix\`; options → \`.compare\`; pros and cons → \`.check\`; terms → \`.kv\`; one number → \`.stat\` or \`.pull\`.
+Then pick each part by what it must show:
+
+- **Numbers:** one number → \`.stat\` or \`.pull\`; comparison → sorted \`.bars\`; change over time → \`.chart\`; part of a whole → \`.parts\`; a count out of a small total → \`.units\`; exact values → a table.
+- **Structure:** process → \`.flow\` (Mermaid if it branches); procedure → \`.steps\`; dated events → \`.timeline\`; hierarchy → \`.tree\`; layers of a system → \`.layers\`; two dimensions → \`.matrix\`.
+- **Choices and words:** options → \`.compare\`; pros and cons → \`.check\`; terms → \`.kv\`; a takeaway or caveat → \`.callout\`.
+- **Too much for one view:** a sequence → \`.stepper\`; parallel cases → \`.tabs\`; detail only some readers want → \`details\`.
 
 ## 2. Plan in three lines before writing HTML
 
-1. The takeaway, in one sentence.
+1. The takeaway, in one sentence the reader could repeat.
 2. The headings, written as sentences. Read alone, in order, they tell the story.
-3. The one thing the eye should land on first.
+3. The one thing the eye should land on first, and the part that shows it.
 
 ## 3. Rules for every page
 
-1. **Answer first.** The title and the \`.lead\` state the takeaway. Background comes after it.
+1. **Answer first, then its parts.** The title and the \`.lead\` state the takeaway. Each section after them explains one part of it, in the order the reader needs. Background comes last.
 2. **Build from the kit.** Make every part of the page from the kit's classes below. Write CSS only for something the kit does not have, and then with the tokens: no class system of your own, no hex values, no restyled kit parts.
-3. **One idea per section or slide.** Show at most about five things side by side.
+3. **One idea per section or slide.** One heading, one point, and one figure or a few sentences. Show at most about five things side by side.
 4. **Headings assert.** Write "Ranking now runs before the cache", not "Architecture".
 5. **Put the explanation beside its evidence.** Label bars and lines directly and annotate the point that matters. Use a legend only when labels don't fit.
-6. **Colour means something.** Grey by default; the accent or \`.hot\` for the one thing to look at; \`.good\`, \`.warn\` and \`.bad\` for judgements; \`.s1\`–\`.s6\` for categories, at most four in one chart. Use the tokens, never a hex value. Pair colour with text.
+6. **Colour means something.** Grey by default; the accent or \`.hot\` for the one thing to look at; \`.good\`, \`.warn\` and \`.bad\` for judgements; \`.s1\`–\`.s6\` for categories, at most four in one chart. A thing keeps its colour and its name across the page. Pair colour with text.
 7. **Cut what doesn't explain.** No emoji or icons as decoration, gradients, shadows, hero banners, letter-spaced capitals for labels, middle-dot meta lines ("Release 0.44 · Search · 2 min"), cards inside cards or a card around everything. A \`.kicker\` is one short line in sentence case. A card groups things that belong together.
-8. **Type and numbers.** Use the kit's sizes, sentence case and two weights. Round numbers and state units and the period. Use real content only: no placeholder text and no invented figures. Name the source.
-9. **Space by relationship.** Leave more space between groups than within them; use the \`--space-*\` steps.
+8. **Type and numbers.** Use the kit's sizes, sentence case and two weights. Round numbers, state units and the period, and give a number something to compare it with: the last value or a target. Use real content only: no placeholder text and no invented figures. Name the source.
+9. **Space by relationship.** Leave more space between groups than within them. The kit spaces a page's blocks and sets each \`section\` of a \`.doc\` apart; where you add space yourself, use the \`--space-*\` steps.
 10. **Fill the width, from 320 to 816px.** The console already sets the space at the sides. Use 100% width: no \`max-width\`, centring or side padding on \`html\`, \`body\` or an outer wrapper. Cards inside keep their own padding. Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual. Stack rather than shrink. Three stats need \`--min: 96px\`. Use at most eight x labels, \`.scroll-x\` only around a wide table, and 44px tap targets.
 11. **Height and scrolling.** The page's frame is as tall as the page and the conversation scrolls. Let the page be as tall as its content; avoid \`100vh\`. Don't use \`position: sticky\` or \`fixed\`, scroll-triggered effects or inner vertical scrolling. Keep a page to about three phone screens at most: a sequence of more than about five items, a walk-through of several cases or reference detail goes into a \`.stepper\`, \`.tabs\` or \`details\`.
-12. **Make the first state the answer.** Interaction reveals detail or lets the reader test the idea; it never hides the result. Start from a meaningful default, change one thing at a time, show the effect beside the control, and offer Reset. The PDF export shows the first state.
+12. **Make the first state the answer.** Add a control only where changing something teaches the reader: a what-if, a second case, a long sequence. The takeaway and its main evidence show before the reader touches anything. Start from a meaningful default, change one thing at a time, show the effect beside the control, and offer Reset. The PDF export shows the first state.
 13. **Motion only when it explains a change.** Keep it short; never depend on it. The kit animates bars and parts when their values change.
-14. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
+14. **Make light and dark work.** The tokens follow the theme in both; a fixed colour does not. Leave the page background transparent.
 15. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units; give \`.parts\` and \`.units\` the same.
 16. **Sound and the screen.** Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
 
 ## 4. The kit
 
-Start with a fragment. Save either example below as an \`.html\` file to use the kit. A full document gets console colours and base defaults, not the kit. Write your own CSS there; in a fragment it overrides the kit.
+Write a fragment: an \`.html\` file that starts with its content, as the examples do, not with \`<!doctype>\`, \`<html>\`, \`<head>\` or \`<body>\`. Only a fragment gets the kit. A full document gets the console colours and base defaults, and all its CSS is yours to write. In a fragment, CSS you write overrides the kit.
 
 Tokens: \`--text\`, \`--text-soft\`, \`--text-muted\`, \`--surface\`, \`--surface-subtle\`, \`--line\`, \`--line-strong\`, \`--accent\`, \`--accent-strong\`, \`--accent-soft\`, \`--on-accent\`, \`--success\`, \`--warning\`, \`--danger\`, \`--danger-soft\`, \`--viz-1\`–\`--viz-6\`, \`--font-sans\`, \`--font-mono\`, \`--radius-sm\`, \`--radius-md\`; space \`--space-1\`…\`--space-7\` (4, 8, 12, 16, 24, 32, 48px); type \`--text-xs\`…\`--text-3xl\` (11, 12, 14, 16, 19, 24, 28–36px).
 
@@ -141,19 +146,19 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | Class | Use | Markup |
 |---|---|---|
 | \`.doc\` | long page: 16px text, readable lines, heading sizes | \`<article class="doc">\` with \`h1\`, \`section\`s and \`h2\` |
-| plain elements | \`h4\` label above a figure; inside \`.doc\` also \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists, \`figure > figcaption\` | write them plainly; outside \`.doc\` those long-form ones keep the browser's look, while text, tables and controls always get the kit's base |
+| plain elements | \`h4\` labels a figure anywhere. Inside \`.doc\` the kit also sets \`h1\`–\`h3\`, \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists and \`figure > figcaption\`; \`h1\`–\`h3\` also inside \`.deck\`, \`.compare\`, \`.split\` and tab or step panels | write them plainly; elsewhere they keep the browser's look, so label a bare fragment with \`h4\`. Text, tables and controls always get the kit's base |
 | \`.kicker\`, \`.lead\` | line above the title; the takeaway under it | \`<p class="kicker">\`, \`<p class="lead">\` |
 | \`.callout\` | takeaway, caveat or tip; tone with \`.good\`/\`.warn\`/\`.bad\` | \`<p class="callout"><b>Title</b>Text</p>\` |
 | \`.pull\` | one big number or statement | \`<p class="pull"><b>73%</b> of queries…</p>\` |
 | \`.source\` | source and method | \`<p class="source">\` |
 | \`.split\` | explanation beside its figure, stacked on a phone | \`<div class="split"><p>…</p><figure>…</figure></div>\` |
 | \`.mark\` | numbered marker on a figure and in its text | \`<span class="mark">1</span>\`; on a \`figure\` or \`.chart\` add \`style="--x:40;--y:20"\` (percent) |
-| \`.grid\`, \`.stat\`, \`.card\` | headline figures | \`<div class="grid" style="--min:96px"><div class="stat"><small>…</small><b>…</b><span>…</span></div>\` |
+| \`.grid\`, \`.stat\`, \`.card\` | headline figures in a row; \`.card\` frames a group that belongs together | \`<div class="grid" style="--min:96px"><div class="stat"><small>…</small><b>…</b><span>…</span></div>\` |
 | \`.tag\` | short label, \`.tag.accent\` for a pick | \`<span class="tag accent">Pick</span>\` |
 | \`.bars\` | comparison, sorted | \`<ul class="bars" style="--max:500"><li style="--v:462"><span>Label</span><b>462 ms</b></li>\` |
-| \`.chart\` | change over time; one \`polyline\` per series; keep x labels short: the first and last sit at the chart's edges | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
+| \`.chart\` | change over time; one \`polyline\` per series, a comparison series \`.dim .dash\`; keep x labels short: the first and last sit at the chart's edges | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
 | \`.legend\` | series names when direct labels don't fit | \`<ul class="legend"><li class="s1">…</li>\` |
-| \`.parts\` | part of a whole, one 100% bar | \`<div class="parts" role="img" aria-label="…"><i class="s1" style="--v:55">Label 55%</i>…\` |
+| \`.parts\` | part of a whole, one 100% bar; text is cut where its segment is too narrow, so name narrow segments in a \`.legend\` | \`<div class="parts" role="img" aria-label="…"><i class="s1" style="--v:55">Label 55%</i>…\` |
 | \`.spark\` | small trend beside a number | \`<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="…"><polyline points="…"/></svg>\` |
 | \`.units\` | "7 of 10", any count: the dots shrink to fit | \`<span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>\` |
 | \`.timeline\` | dated events | \`<ol class="timeline"><li><time>Mon</time><b>Event</b><p>Detail</p></li>\` |
@@ -163,17 +168,17 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | \`.tree\` | hierarchy | \`<ul class="tree"><li>Root<ul><li>Child</li></ul></li></ul>\` |
 | \`.layers\` | layers of a system, top first | \`<ol class="layers"><li><b>Name</b> note</li>\` |
 | \`.matrix\` | 2×2; children top-left, top-right, bottom-left, bottom-right | \`<div class="matrix" style="--x:'Effort';--y:'Impact'">\` four children |
-| \`.compare\` | two or three options side by side | \`<div class="compare"><div><h3>Option</h3>…</div>…\` |
+| \`.compare\` | two or three options side by side; \`.hot\` on the pick | \`<div class="compare"><div><h3>Option</h3>…</div>…\` |
 | \`.check\` | pros and cons, do and don't | \`<ul class="check"><li class="good">…</li><li class="bad">…</li>\` |
 | \`.kv\` | terms or key facts | \`<dl class="kv"><dt>Term</dt><dd>Meaning</dd>\` |
 | \`.seg\` | choice buttons; your script redraws | \`<div class="seg"><button aria-pressed="true">A</button>…\` |
 | controls | \`button\`, \`select\`, \`label > output\` + range, \`details\` | \`<label for="r">Rate <output>5%</output></label><input id="r" type="range">\` |
-| \`.tabs\` | switch between views; no script needed; \`aria-label\` names the set | \`<div class="tabs"><section data-tab="Monthly">…</section>…</div>\` |
+| \`.tabs\` | parallel views of one thing; no script needed; \`aria-label\` names the set | \`<div class="tabs"><section data-tab="Monthly">…</section>…</div>\` |
 | \`.stepper\` | one section at a time with Back and Next; no script | \`<div class="stepper"><section>…</section>…</div>\` |
-| \`.quiz\` | one recall question; no script | \`<div class="quiz"><p>Q</p><button>A</button><button data-right>B</button><p class="why">Why</p></div>\` |
+| \`.quiz\` | one question that checks understanding; no script | \`<div class="quiz"><p>Q</p><button>A</button><button data-right>B</button><p class="why">Why</p></div>\` |
 | \`.deck\` | slides; \`section.title\`, \`section.big\`; \`class="deck stepper"\` for one at a time | \`<div class="deck"><section><h2>Claim</h2>…</section>…</div>\` |
 
-\`.tabs\`, \`.stepper\` and \`.quiz\` need exactly the markup shown: only \`section\` children, with a \`data-tab\` name for tabs. A heading right before \`.tabs\`, or its \`aria-label\`, names the tab list. Without script, and in the PDF export, every panel, step and answer shows in order. Add \`data-kit="off"\` to one you script yourself and the kit leaves it alone.
+\`.tabs\`, \`.stepper\` and \`.quiz\` need exactly the markup shown: only \`section\` children, with a \`data-tab\` name for tabs. A heading right before \`.tabs\`, or its \`aria-label\`, names the tab list. A tab set or stepper is as tall as its tallest panel, so keep its panels about the same length. Without script, and in the PDF export, every panel, step and answer shows in order. Add \`data-kit="off"\` to one you script yourself and the kit leaves it alone.
 
 ## 5. Data examples
 
@@ -228,8 +233,9 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 
 - The takeaway is readable in five seconds, and the reply text says it too: “Search latency doubled after the release” stands alone. Don't repeat every number.
 - The headings, read alone, tell the story.
+- Every part is a kit class; any CSS of your own uses the tokens.
 - One accent; nothing decorative is left.
-- Bars, lines and parts carry their own labels.
+- Bars, lines and parts carry their own labels; every number has its unit.
 - At 320px nothing scrolls sideways; dark mode reads as well as light.
 - The first state is the answer, and every control has a visible effect.
 `;
@@ -244,12 +250,12 @@ For a result the reader wants to see: a few headline figures, one chart, a note.
 
 **Rules:**
 
-1. Lead with at most three or four figures, each with a label and the change that matters (\`▲ 103% vs 0.43\`), toned \`.good\` or \`.bad\` only when the change is a judgement.
-2. Show one chart per page. A second view goes in its own page, in a \`.tabs\` panel, or behind a \`.seg\` switch.
+1. Lead with at most four figures, each with a label and the change that matters (\`▲ 103% vs 0.43\`). Tone the change \`.good\` or \`.bad\` only when it is a judgement.
+2. Show one chart per page, under an \`h4\` or \`figcaption\` that names the measure and its unit. A second view goes in its own page, in a \`.tabs\` panel, or behind a \`.seg\` switch.
 3. Sort \`.bars\` by value and keep the one to look at in the accent; give the others \`.dim\`.
-4. Label lines at their end with \`.pin\`, mark a budget or target with a dashed \`.dim\` line, and keep the y axis to three or four ticks.
+4. Label a line at its end with a \`.pin\`, mark a budget or target with a dashed \`.dim\` line, and keep the y axis to three or four ticks. A second series goes in the same \`.chart\`: one \`polyline\` each, the comparison \`.dim\` with \`.dash\`, and a \`.pin\` at each line's end instead of a legend.
 5. Put exact values in a table with \`.num\` cells when the reader will compare them; wrap a wide table in \`.scroll-x\`.
-6. A \`.seg\` switch redraws the same chart for another scenario. The kit animates the bars so the change reads as a change.
+6. A \`.seg\` switch redraws the same chart for another scenario: set \`--v\` on the same rows and the kit animates the bars, so the change reads as a change.
 
 **Typical mistakes:** a dashboard of eight equal cards; a legend for one series; a pie where \`.parts\` or sorted bars would do; axis ticks at every value; colours that mean nothing; numbers with four significant digits; a chart with no units or period.
 
@@ -347,7 +353,7 @@ For an argument or a decision the reader follows one step at a time: a short pre
 **Rules:**
 
 1. Every slide's \`h2\` is a full-sentence claim ("Ranking now runs before the cache, so every query pays for it"); the rest of the slide is the evidence for that claim and nothing else.
-2. Evidence is a figure, not a list: a \`.stat\` row, \`.bars\`, a \`.flow\`, a \`.compare\` of options with the pick in \`.hot\`. Keep any text to one or two short sentences.
+2. Evidence is a figure, not a list: a \`.stat\` row, \`.bars\`, a \`.flow\`, a \`.compare\` of options with the pick in \`.hot\`. Keep any text to one or two short sentences, so a slide holds no more than a phone screen.
 3. Three to seven slides. Vary the layout with the evidence; don't repeat the same card grid on every slide.
 4. Put the decision or recommendation on the first slide as well as the last, so a reader who stops early still has it.
 5. Use \`class="deck stepper"\` when the slides should show one at a time with Back, "n of m" and Next (arrow keys work too). Without it, or in the PDF export, all slides stack in order.
@@ -385,7 +391,7 @@ Every part of the example is a kit class; it has no CSS of its own.
 `,
   "references/lesson.md": `# Lesson
 
-For a topic the reader wants to understand well enough to use. A lesson moves from a concrete case to the general idea, lets the reader try it, and checks recall once. Start from the rules and kit in the core (\`SKILL.md\`).
+For a topic the reader wants to understand well enough to use. A lesson moves from a concrete case to the general idea, works one example, and checks understanding once. Start from the rules and kit in the core (\`SKILL.md\`).
 
 **Page order:** goal (title and \`.lead\`: what the reader will be able to do) → a concrete case → the few terms it needs (\`.kv\`) → the model (\`.flow\`, \`.layers\`, \`.tree\` or \`.tabs\` comparing two cases) → a worked example (\`.steps\`) → a check (\`.quiz\`) → recap.
 
@@ -395,11 +401,11 @@ For a topic the reader wants to understand well enough to use. A lesson moves fr
 2. Start with one real, specific case before any definition; name at most four or five new terms.
 3. Show the model as a picture, and contrast the right and the wrong case side by side or in \`.tabs\`.
 4. Work one example step by step with real numbers in \`.steps\`; mark the step that carries the insight with \`.hot\`.
-5. Ask one \`.quiz\` question about applying the idea, not about recalling a word; its \`.why\` explains the answer. The kit marks the choice, shows the right one and the reason, with no script from you.
+5. Ask one \`.quiz\` question about applying the idea, not about recalling a word. Make each wrong choice a mistake a reader would really make; the \`.why\` explains the answer. The kit marks the choice, shows the right one and the reason, with no script from you.
 6. End with a three-line recap the reader could repeat to someone else.
 7. Keep the lesson to about three phone screens: a worked example of more than about five steps goes into a \`.stepper\`, a second case into \`.tabs\`, reference detail into \`details\`.
 
-**Typical mistakes:** a wall of definitions before any example; an abstract diagram with no numbers; a quiz about vocabulary; feedback that only says "correct"; more than one idea per section; a long page that should be a \`.stepper\`.
+**Typical mistakes:** a wall of definitions before any example; an abstract diagram with no numbers; a quiz about vocabulary; a \`.why\` that only repeats the answer; more than one idea per section; a long page that should be a \`.stepper\`.
 
 Every part of the example is a kit class; it has no CSS of its own.
 
@@ -452,11 +458,11 @@ For an idea the reader understands best by trying it, or a task they do in steps
 3. Redraw the same elements: set \`--v\` on existing \`.bars\` items or \`.parts\` segments and the kit animates the change. Don't rebuild the chart.
 4. Offer a Reset that returns to the default, and say what the default is.
 5. Keep the model honest and visible: a line under the figure says how the numbers are computed and what they leave out.
-6. For a task in steps, use \`.stepper\` (one \`section\` per step) or \`.steps\`; for alternatives, \`.tabs\`. They need no script from you.
+6. For a task in steps, use \`.steps\` when the whole procedure fits one view and a \`.stepper\` (one \`section\` per step) when each step needs its own figure or control; for alternatives, \`.tabs\`. They need no script from you.
 
 **Typical mistakes:** a blank first state waiting for input; several sliders that all move at once; the effect off screen from its control; a result only in colour; a control that changes nothing visible; animations on load; inner scrolling areas.
 
-Every part of the example is a kit class; it has no CSS of its own.
+Every part of the three examples is a kit class; none has CSS of its own.
 
 **Interactive guide example:**
 
@@ -489,8 +495,6 @@ Every part of the example is a kit class; it has no CSS of its own.
 \`\`\`
 
 The kit has no separate chart for two series. For "A versus B over time", draw both in one \`.chart\`: one \`polyline\` each, the one to look at in the accent and the other \`.dim\` with \`.dash\`, and a \`.pin\` at each line's end instead of a legend. For two equal categories use \`.s1\` and \`.s2\` on the lines and a \`.legend\`.
-
-Every part of the example is a kit class; it has no CSS of its own.
 
 **Two lines over time:**
 
