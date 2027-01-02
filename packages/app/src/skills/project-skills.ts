@@ -116,6 +116,8 @@ Then pick each part by what it must show:
 2. The headings, written as sentences. Read alone, in order, they tell the story.
 3. The one thing the eye should land on first, and the part that shows it.
 
+For example: the takeaway "Search got twice as slow because ranking now runs before the cache"; the headings "Ranking moved in front of the cache lookup" and "Ranking is now most of a slow request"; first in view, the one highlighted step of a \`.flow\`.
+
 ## 3. Rules for every page
 
 1. **Answer first, then its parts.** The title and the \`.lead\` state the takeaway. Each section after them explains one part of it, in the order the reader needs. Background comes last.
@@ -356,7 +358,7 @@ For an argument or a decision the reader follows one step at a time: a short pre
 2. Evidence is a figure, not a list: a \`.stat\` row, \`.bars\`, a \`.flow\`, a \`.compare\` of options with the pick in \`.hot\`. Keep any text to one or two short sentences, so a slide holds no more than a phone screen.
 3. Three to seven slides. Vary the layout with the evidence; don't repeat the same card grid on every slide.
 4. Put the decision or recommendation on the first slide as well as the last, so a reader who stops early still has it.
-5. Use \`class="deck stepper"\` when the slides should show one at a time with Back, "n of m" and Next (arrow keys work too). Without it, or in the PDF export, all slides stack in order.
+5. Up to about five slides stack on the page. For more, or when each slide should be read alone, use \`class="deck stepper"\`: one slide at a time with Back, "n of m" and Next (arrow keys work too). In the PDF export all slides stack in order.
 
 **Typical mistakes:** topic titles ("Background", "Options"); bullet walls copied from a document; a title slide with only a name; decorative images or icons; the same layout on every slide; slides that need a speaker to make sense.
 
