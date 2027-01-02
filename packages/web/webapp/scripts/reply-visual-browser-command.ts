@@ -22,6 +22,11 @@ export interface ReplyVisualRoutes {
   readonly unreachable?: readonly string[];
   /** Tokens the route treats as expired (401, `reply_access_expired`). */
   readonly expiredTokens?: readonly string[];
+  /**
+   * Keep this process busy for so many milliseconds right after it answers a page, as a loaded machine is:
+   * the page then says it is ready before Playwright has noted its frame's address.
+   */
+  readonly busyAfterMs?: number;
 }
 
 const requests: string[] = [];
@@ -53,6 +58,8 @@ export const routeReplyVisuals: BrowserCommand<[ReplyVisualRoutes]> = async (con
       headers: { ...replyVisualHeaders([]) },
       body: replyVisualPreamble(routes.theme ?? "evergreen", isWholeDocument(page.slice(0, 1024))) + page,
     });
+    const busyUntil = Date.now() + (routes.busyAfterMs ?? 0);
+    while (Date.now() < busyUntil) { /* Nothing else in this process runs meanwhile. */ }
   };
   installed = { matcher, handler };
   await context.page.route(matcher, handler);
@@ -135,16 +142,28 @@ export const inspectReplyVisuals: BrowserCommand<[]> = async (context) => {
   return await Promise.all(frames.map(report));
 };
 
+/**
+ * How long a lookup waits for a frame. A page can say it is ready before Playwright has noted its address:
+ * the page's message and Playwright's own news of the frame travel separately.
+ */
+const FRAME_WAIT_MS = 5_000;
+
+/** What `find` returns, looked for every 100 ms until it is there or the wait is over. */
+async function awaited<T>(page: Page, find: () => T | undefined): Promise<T | undefined> {
+  const deadline = Date.now() + FRAME_WAIT_MS;
+  for (;;) {
+    const found = find();
+    if (found !== undefined || Date.now() >= deadline) return found;
+    await page.waitForTimeout(100);
+  }
+}
+
 /** Tab into the first visual frame that has controls and report its focused element and frame box. */
 export const focusInsideReplyVisual: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  // A page can say it is ready before Playwright has noted its address.
-  let frame: Frame | undefined;
-  for (let attempt = 0; frame === undefined && attempt < 50; attempt += 1) {
-    if (attempt > 0) await context.page.waitForTimeout(100);
-    frame = context.page.frames().find((candidate) => ROUTE.test(new URL(candidate.url(), "http://x").pathname)
-      && candidate.childFrames().length === 0);
-  }
+  const page = context.page as Page;
+  const frame = await awaited(page, () => page.frames().find((candidate) => ROUTE.test(new URL(candidate.url(), "http://x").pathname)
+    && candidate.childFrames().length === 0));
   if (frame === undefined) throw new Error("No visual frame");
   return await frame.evaluate(`(() => {
     const control = document.querySelector("input, button, select");
@@ -405,18 +424,25 @@ export const recordVisualSound: BrowserCommand<[]> = async (context) => {
   await context.page.addInitScript(SOUND_RECORD);
 };
 
-const visualFrame = (context: Parameters<BrowserCommand<[]>>[0], id: string, nth = 0): Frame => {
+/**
+ * The frame of one visual, by its part id, waiting a bounded time for Playwright to know the frame: a case
+ * asks for it as soon as the page has said it is ready. A frame that never appears is an error that names the
+ * id and the addresses Playwright does have.
+ */
+const visualFrame = async (context: Parameters<BrowserCommand<[]>>[0], id: string, nth = 0): Promise<Frame> => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  const frames = (context.page as Page).frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname)
-    && new URL(frame.url(), "http://x").pathname.includes(`/${id}/`));
-  const frame = frames[nth];
-  if (frame === undefined) throw new Error(`No visual frame for ${id}`);
+  const page = context.page as Page;
+  const path = (frame: Frame) => new URL(frame.url(), "http://x").pathname;
+  const frame = await awaited(page, () => page.frames().filter((each) => ROUTE.test(path(each)) && path(each).includes(`/${id}/`))[nth]);
+  if (frame === undefined) {
+    throw new Error(`No visual frame for ${id} after ${FRAME_WAIT_MS} ms; frames: ${page.frames().map((each) => each.url() || "(no address)").join(", ")}`);
+  }
   return frame;
 };
 
 /** A real click on a button inside one visual: a tap, with the user activation it brings. */
 export const tapInReplyVisual: BrowserCommand<[id: string, name: string, nth?: number]> = async (context, id, name, nth = 0) => {
-  await visualFrame(context, id, nth).getByRole("button", { name, exact: true }).click();
+  await (await visualFrame(context, id, nth)).getByRole("button", { name, exact: true }).click();
 };
 
 export interface VisualSoundReport {
@@ -431,7 +457,7 @@ export interface VisualSoundReport {
 }
 
 export const visualSound: BrowserCommand<[id: string, nth?: number]> = async (context, id, nth = 0) =>
-  await visualFrame(context, id, nth).evaluate(`(() => {
+  await (await visualFrame(context, id, nth)).evaluate(`(() => {
     const record = window.__monoSound || { log: [], media: [] };
     return {
       log: [...record.log],
@@ -471,9 +497,10 @@ export const recordVisualErrors: BrowserCommand<[]> = async (context) => {
 
 /** Run an expression inside one visual frame, or the first page nested in it, and return its (JSON) value. */
 export const evaluateInReplyVisual: BrowserCommand<[id: string, expression: string, nested?: boolean]> = async (context, id, expression, nested = false) => {
-  const frame = visualFrame(context, id);
-  const target = nested ? frame.childFrames()[0] : frame;
-  if (target === undefined) throw new Error(`No nested page in ${id}`);
+  const frame = await visualFrame(context, id);
+  // A nested page's frame is noted the same way, a moment after its own page is.
+  const target = nested ? await awaited(context.page as Page, () => frame.childFrames()[0]) : frame;
+  if (target === undefined) throw new Error(`No nested page in ${id} after ${FRAME_WAIT_MS} ms`);
   return await target.evaluate(expression);
 };
 
@@ -482,12 +509,12 @@ export const evaluateInReplyVisual: BrowserCommand<[id: string, expression: stri
  * `force` clicks one marked `aria-disabled`, which Playwright otherwise waits on.
  */
 export const clickInReplyVisual: BrowserCommand<[id: string, role: string, name: string, force?: boolean]> = async (context, id, role, name, force = false) => {
-  await visualFrame(context, id).getByRole(role as Parameters<Frame["getByRole"]>[0], { name, exact: true }).click({ force });
+  await (await visualFrame(context, id)).getByRole(role as Parameters<Frame["getByRole"]>[0], { name, exact: true }).click({ force });
 };
 
 /** Focus an element of one visual, found by its role and exact name, and press a key there. */
 export const pressInReplyVisual: BrowserCommand<[id: string, role: string, name: string, key: string, nth?: number]> = async (context, id, role, name, key, nth = 0) => {
-  await visualFrame(context, id, nth).getByRole(role as Parameters<Frame["getByRole"]>[0], { name, exact: true }).press(key);
+  await (await visualFrame(context, id, nth)).getByRole(role as Parameters<Frame["getByRole"]>[0], { name, exact: true }).press(key);
 };
 
 /** Press a key wherever focus is now. */

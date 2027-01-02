@@ -125,9 +125,9 @@ function Harness({ message }: { readonly message: WebMessage }) {
 const readyFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.reply-visual:not(.is-waiting)")];
 
 /** One page as the only visual of an answer; resolves with its frame once ready. */
-async function open(id: string, html: string, theme?: "evergreen" | "ocean" | "plum" | "terracotta"): Promise<HTMLIFrameElement> {
+async function open(id: string, html: string, theme?: "evergreen" | "ocean" | "plum" | "terracotta", busyAfterMs?: number): Promise<HTMLIFrameElement> {
   await commands.recordVisualErrors();
-  await commands.routeReplyVisuals({ pages: { [id]: html }, ...(theme ? { theme } : {}) });
+  await commands.routeReplyVisuals({ pages: { [id]: html }, ...(theme ? { theme } : {}), ...(busyAfterMs ? { busyAfterMs } : {}) });
   document.body.style.margin = "0";
   document.body.style.background = "var(--panel)";
   if (theme) document.documentElement.dataset.consoleTheme = theme;
@@ -934,7 +934,15 @@ describe("what a page adds, as the host script reads it", { timeout: 30_000 }, (
   });
 });
 
-describe("the error record these cases read", { timeout: 30_000 }, () => {
+describe("what these cases stand on", { timeout: 30_000 }, () => {
+  it("finds a visual's frame as soon as the page is ready, though the runner learns the frame's address later", async () => {
+    const id = idFor(104);
+    // The runner is busy right after it answers the page, as on a loaded machine: the page says it is ready
+    // while Playwright still has its frame without an address.
+    await open(id, `<p id="here">Ready</p>`, undefined, 300);
+    expect(await inside(id, `document.getElementById("here").textContent`)).toBe("Ready");
+  });
+
   it("records a promise the page rejects and never handles as an error", async () => {
     const id = idFor(83);
     const state = await settled(id, await open(id, `<p>Plain</p><script>Promise.reject(new Error("Lost answer"));</script>`));

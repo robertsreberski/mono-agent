@@ -68,6 +68,7 @@ declare module "@vitest/browser/context" {
       readonly theme?: "evergreen" | "ocean" | "plum" | "terracotta";
       readonly unreachable?: readonly string[];
       readonly expiredTokens?: readonly string[];
+      readonly busyAfterMs?: number;
     }): Promise<void>;
     replyVisualRequests(): Promise<string[]>;
     inspectReplyVisuals(): Promise<VisualFrameReport[]>;
