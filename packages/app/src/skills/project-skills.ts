@@ -112,20 +112,21 @@ Then pick each part by what it must show: comparison → sorted \`.bars\`; chang
 ## 3. Rules for every page
 
 1. **Answer first.** The title and the \`.lead\` state the takeaway. Background comes after it.
-2. **One idea per section or slide.** Show at most about five things side by side.
-3. **Headings assert.** Write "Ranking now runs before the cache", not "Architecture".
-4. **Put the explanation beside its evidence.** Label bars and lines directly and annotate the point that matters. Use a legend only when labels don't fit.
-5. **Colour means something.** Grey by default; the accent or \`.hot\` for the one thing to look at; \`.good\`, \`.warn\` and \`.bad\` for judgements; \`.s1\`–\`.s6\` for categories, at most four in one chart. Use the tokens, never a hex value. Pair colour with text.
-6. **Cut what doesn't explain.** No emoji or icons as decoration, gradients, shadows, hero banners, cards inside cards or a card around everything. A card groups things that belong together.
-7. **Type and numbers.** Use the kit's sizes, sentence case and two weights. Round numbers and state units and the period. Use real content only: no placeholder text and no invented figures. Name the source.
-8. **Space by relationship.** Leave more space between groups than within them; use the \`--space-*\` steps.
-9. **Fill the width, from 320 to 816px.** The console already sets the space at the sides. Use 100% width: no \`max-width\`, centring or side padding on \`html\`, \`body\` or an outer wrapper. Cards inside keep their own padding. Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual. Stack rather than shrink. Three stats need \`--min: 96px\`. Use at most eight x labels, \`.scroll-x\` only around a wide table, and 44px tap targets.
-10. **Height and scrolling.** The page's frame is as tall as the page and the conversation scrolls. Let the page be as tall as its content; avoid \`100vh\`. Don't use \`position: sticky\` or \`fixed\`, scroll-triggered effects or inner vertical scrolling. Keep a page to a few screens; put a long sequence in a \`.stepper\` or \`.tabs\`.
-11. **Make the first state the answer.** Interaction reveals detail or lets the reader test the idea; it never hides the result. Start from a meaningful default, change one thing at a time, show the effect beside the control, and offer Reset. The PDF export shows the first state.
-12. **Motion only when it explains a change.** Keep it short; never depend on it. The kit animates bars and parts when their values change.
-13. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
-14. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units; give \`.parts\` and \`.units\` the same.
-15. **Sound and the screen.** Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
+2. **Build from the kit.** Make every part of the page from the kit's classes below. Write CSS only for something the kit does not have, and then with the tokens: no class system of your own, no hex values, no restyled kit parts.
+3. **One idea per section or slide.** Show at most about five things side by side.
+4. **Headings assert.** Write "Ranking now runs before the cache", not "Architecture".
+5. **Put the explanation beside its evidence.** Label bars and lines directly and annotate the point that matters. Use a legend only when labels don't fit.
+6. **Colour means something.** Grey by default; the accent or \`.hot\` for the one thing to look at; \`.good\`, \`.warn\` and \`.bad\` for judgements; \`.s1\`–\`.s6\` for categories, at most four in one chart. Use the tokens, never a hex value. Pair colour with text.
+7. **Cut what doesn't explain.** No emoji or icons as decoration, gradients, shadows, hero banners, letter-spaced capitals for labels, middle-dot meta lines ("Release 0.44 · Search · 2 min"), cards inside cards or a card around everything. A \`.kicker\` is one short line in sentence case. A card groups things that belong together.
+8. **Type and numbers.** Use the kit's sizes, sentence case and two weights. Round numbers and state units and the period. Use real content only: no placeholder text and no invented figures. Name the source.
+9. **Space by relationship.** Leave more space between groups than within them; use the \`--space-*\` steps.
+10. **Fill the width, from 320 to 816px.** The console already sets the space at the sides. Use 100% width: no \`max-width\`, centring or side padding on \`html\`, \`body\` or an outer wrapper. Cards inside keep their own padding. Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual. Stack rather than shrink. Three stats need \`--min: 96px\`. Use at most eight x labels, \`.scroll-x\` only around a wide table, and 44px tap targets.
+11. **Height and scrolling.** The page's frame is as tall as the page and the conversation scrolls. Let the page be as tall as its content; avoid \`100vh\`. Don't use \`position: sticky\` or \`fixed\`, scroll-triggered effects or inner vertical scrolling. Keep a page to about three phone screens at most: a sequence of more than about five items, a walk-through of several cases or reference detail goes into a \`.stepper\`, \`.tabs\` or \`details\`.
+12. **Make the first state the answer.** Interaction reveals detail or lets the reader test the idea; it never hides the result. Start from a meaningful default, change one thing at a time, show the effect beside the control, and offer Reset. The PDF export shows the first state.
+13. **Motion only when it explains a change.** Keep it short; never depend on it. The kit animates bars and parts when their values change.
+14. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
+15. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units; give \`.parts\` and \`.units\` the same.
+16. **Sound and the screen.** Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
 
 ## 4. The kit
 
@@ -138,7 +139,7 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | Class | Use | Markup |
 |---|---|---|
 | \`.doc\` | long page: 16px text, readable lines, heading sizes | \`<article class="doc">\` with \`h1\`, \`section\`s and \`h2\` |
-| plain elements | \`h4\` label above a figure; \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists, \`figure > figcaption\` | write them plainly; the kit styles them |
+| plain elements | \`h4\` label above a figure; inside \`.doc\` also \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists, \`figure > figcaption\` | write them plainly; outside \`.doc\` they keep the browser's look |
 | \`.kicker\`, \`.lead\` | line above the title; the takeaway under it | \`<p class="kicker">\`, \`<p class="lead">\` |
 | \`.callout\` | takeaway, caveat or tip; tone with \`.good\`/\`.warn\`/\`.bad\` | \`<p class="callout"><b>Title</b>Text</p>\` |
 | \`.pull\` | one big number or statement | \`<p class="pull"><b>73%</b> of queries…</p>\` |
@@ -148,11 +149,11 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | \`.grid\`, \`.stat\`, \`.card\` | headline figures | \`<div class="grid" style="--min:96px"><div class="stat"><small>…</small><b>…</b><span>…</span></div>\` |
 | \`.tag\` | short label, \`.tag.accent\` for a pick | \`<span class="tag accent">Pick</span>\` |
 | \`.bars\` | comparison, sorted | \`<ul class="bars" style="--max:500"><li style="--v:462"><span>Label</span><b>462 ms</b></li>\` |
-| \`.chart\` | change over time | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
+| \`.chart\` | change over time; one \`polyline\` per series | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
 | \`.legend\` | series names when direct labels don't fit | \`<ul class="legend"><li class="s1">…</li>\` |
 | \`.parts\` | part of a whole, one 100% bar | \`<div class="parts" role="img" aria-label="…"><i class="s1" style="--v:55">Label 55%</i>…\` |
 | \`.spark\` | small trend beside a number | \`<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="…"><polyline points="…"/></svg>\` |
-| \`.units\` | "7 of 10" | \`<span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>\` |
+| \`.units\` | "7 of 10", any count: the dots shrink to fit | \`<span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>\` |
 | \`.timeline\` | dated events | \`<ol class="timeline"><li><time>Mon</time><b>Event</b><p>Detail</p></li>\` |
 | table, \`.num\`, \`.scroll-x\` | exact values; right-align numbers | \`<div class="scroll-x"><table>…<td class="num">\` |
 | \`.steps\` | numbered procedure | \`<ol class="steps"><li><b>Title</b><p>Detail</p></li>\` |
@@ -170,7 +171,7 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | \`.quiz\` | one recall question; no script | \`<div class="quiz"><p>Q</p><button>A</button><button data-right>B</button><p class="why">Why</p></div>\` |
 | \`.deck\` | slides; \`section.title\`, \`section.big\`; \`class="deck stepper"\` for one at a time | \`<div class="deck"><section><h2>Claim</h2>…</section>…</div>\` |
 
-\`.tabs\`, \`.stepper\` and \`.quiz\` need exactly the markup shown: only \`section\` children, with \`data-tab\` for tabs. Without script, and in the PDF export, every panel, step and answer shows in order.
+\`.tabs\`, \`.stepper\` and \`.quiz\` need exactly the markup shown: only \`section\` children, with a \`data-tab\` name for tabs. A heading right before \`.tabs\`, or its \`aria-label\`, names the tab list. Without script, and in the PDF export, every panel, step and answer shows in order. Add \`data-kit="off"\` to one you script yourself and the kit leaves it alone.
 
 ## 5. Data examples
 
@@ -248,6 +249,8 @@ For a result the reader wants to see: a few headline figures, one chart, a note.
 
 **Typical mistakes:** a dashboard of eight equal cards; a legend for one series; a pie where \`.parts\` or sorted bars would do; axis ticks at every value; colours that mean nothing; numbers with four significant digits; a chart with no units or period.
 
+Every part of the example is a kit class; it has no CSS of its own.
+
 **Scenario switch fragment:**
 
 \`\`\`html
@@ -298,6 +301,8 @@ For one finding the reader should take in at a glance and be able to pass on. It
 
 **Typical mistakes:** a hero banner with a big number and no sentence; topic headings such as "Overview" and "Details"; icons or emoji in front of every heading; a grid of identical cards; decorative colour in every figure; the key number only in a legend; no source.
 
+Every part of the example is a kit class; it has no CSS of its own.
+
 **Infographic example:**
 
 \`\`\`html
@@ -347,6 +352,8 @@ For an argument or a decision the reader follows one step at a time: a short pre
 
 **Typical mistakes:** topic titles ("Background", "Options"); bullet walls copied from a document; a title slide with only a name; decorative images or icons; the same layout on every slide; slides that need a speaker to make sense.
 
+Every part of the example is a kit class; it has no CSS of its own.
+
 **Deck example:**
 
 \`\`\`html
@@ -389,8 +396,11 @@ For a topic the reader wants to understand well enough to use. A lesson moves fr
 4. Work one example step by step with real numbers in \`.steps\`; mark the step that carries the insight with \`.hot\`.
 5. Ask one \`.quiz\` question about applying the idea, not about recalling a word; its \`.why\` explains the answer. The kit marks the choice, shows the right one and the reason, with no script from you.
 6. End with a three-line recap the reader could repeat to someone else.
+7. Keep the lesson to about three phone screens: a worked example of more than about five steps goes into a \`.stepper\`, a second case into \`.tabs\`, reference detail into \`details\`.
 
 **Typical mistakes:** a wall of definitions before any example; an abstract diagram with no numbers; a quiz about vocabulary; feedback that only says "correct"; more than one idea per section; a long page that should be a \`.stepper\`.
+
+Every part of the example is a kit class; it has no CSS of its own.
 
 **Lesson example:**
 
@@ -446,6 +456,8 @@ For an idea the reader understands best by trying it, or a task they do in steps
 
 **Typical mistakes:** a blank first state waiting for input; several sliders that all move at once; the effect off screen from its control; a result only in colour; a control that changes nothing visible; animations on load; inner scrolling areas.
 
+Every part of the example is a kit class; it has no CSS of its own.
+
 **Interactive guide example:**
 
 \`\`\`html
@@ -474,6 +486,27 @@ For an idea the reader understands best by trying it, or a task they do in steps
   document.getElementById("reset").addEventListener("click", () => { rate.value = 12; draw(); });
   draw();
 </script>
+\`\`\`
+
+The kit has no separate chart for two series. For "A versus B over time", draw both in one \`.chart\`: one \`polyline\` each, the one to look at in the accent and the other \`.dim\` with \`.dash\`, and a \`.pin\` at each line's end instead of a legend. For two equal categories use \`.s1\` and \`.s2\` on the lines and a \`.legend\`.
+
+Every part of the example is a kit class; it has no CSS of its own.
+
+**Two lines over time:**
+
+\`\`\`html
+<figure class="chart" style="--h:170px">
+  <figcaption>p95 on /search, ms, weeks after release 0.44</figcaption>
+  <ol class="y"><li>600</li><li>300</li><li>0</li></ol>
+  <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"
+       aria-label="Without the fix p95 stays near 460 ms for six weeks; with the fix it falls to about 240 ms by week 3">
+    <polyline class="dim dash" points="0,23 20,24 40,23 60,24 80,23 100,23"/>
+    <polyline points="0,23 20,40 40,59 60,60 80,60 100,60"/>
+  </svg>
+  <span class="pin end dim" style="--x:100;--y:23">Without fix, 462 ms</span>
+  <span class="pin end" style="--x:100;--y:60">With fix, 241 ms</span>
+  <ol class="x"><li>W1</li><li>W2</li><li>W3</li><li>W4</li><li>W5</li><li>W6</li></ol>
+</figure>
 \`\`\`
 
 **Walk-through example (one step at a time):**
