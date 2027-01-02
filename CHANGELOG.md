@@ -6,6 +6,20 @@
   in `install-skill --project --check` and `validate`. Explicit `--update`
   migrates the ledger without rewriting unchanged files; use a v2-capable CLI
   for subsequent updates.
+- Give HTML visuals in the web console a small design system. Fragments get a
+  space and type scale, long-form type in `.doc`, parts that explain (callouts,
+  a big number, steps, a flow, a tree, layers, a 2×2 matrix, options side by
+  side, pros and cons, key facts), part-of-a-whole bars, sparklines, unit
+  charts, emphasis with `.hot` and `.deck` slides, all following the theme in
+  light and dark. `.tabs`, `.stepper` and `.quiz` work without any script
+  from the agent, by pointer and keyboard; without script and in the PDF
+  export every panel, step and answer shows in order. Whole documents are
+  unchanged.
+- Rewrite the `mono-agent-visuals` guide (bundle `2.6.0`, only this guide
+  changes): a core for choosing the form, planning, page rules, the kit and
+  a check before sending, then one section each for data visuals,
+  infographics, slide decks, lessons and interactive guides. Web answers now
+  name those kinds of visual and ask for the guide before an `.html` page.
 - Stop "Conversation unavailable" from replacing a conversation in the web
   console while its messages load, earlier ones are added, or a scheduled
   conversation refreshes.

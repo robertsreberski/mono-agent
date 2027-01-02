@@ -42,7 +42,7 @@ The folder convention is part of the standard [agent folder layout](/config/fold
 
 - `mono-agent-memory` explains the built-in memory tiers, prerequisites, and cost/quality tradeoffs. Configuration changes are made by editing `mono-agent.config.json` or `IDENTITY.md`, then running `validate` and restarting.
 - `mono-agent-browser` explains shared tabs, isolated sessions and human handoffs. It is installed **unselected**. In the console [ask normally](/observability/chrome-extension/#when-the-agent-uses-a-browser). `$mono-agent-browser` requests the instructions, not access. Neither the file nor the token is required to use browser tools.
-- `mono-agent-visuals` gives design advice and copyable examples for [HTML visuals and other rich replies](/tools/rich-replies/#local-files-inside-a-page). It is installed **unselected**. Ask for `$mono-agent-visuals` to request the guide explicitly; it does not grant file access or enable file publishing.
+- `mono-agent-visuals` holds the design system, the kit and copyable examples for [HTML visuals and other rich replies](/tools/rich-replies/#local-files-inside-a-page): data visuals, infographics, slide decks, lessons and interactive guides. It is installed **unselected**. Ask for `$mono-agent-visuals` to request the guide explicitly; it does not grant file access or enable file publishing.
 
 Generated agents use `skillDisclosure: "index"`. The selected memory body
 is inlined. Browser and visual guidance each add an index line and a
@@ -53,8 +53,9 @@ web actions does not itself disable skill disclosure.
 
 Bundle `2.3.0` adds the visuals guide without changing the existing memory
 or browser skill contents; `2.4.0` changes only the visuals guide (sound after
-a tap, keeping the screen on), and so does `2.5.0` (fill the width, with no
-outer side padding). Upgrading binaries alone doesn't change an
+a tap, keeping the screen on), and so do `2.5.0` (fill the width, with no
+outer side padding) and `2.6.0` (the design system and one section per kind
+of visual). Upgrading binaries alone doesn't change an
 existing agent. Check
 managed drift in its folder and review before explicitly updating as shown
 below. Do this before rerunning init against an older incomplete bundle.
