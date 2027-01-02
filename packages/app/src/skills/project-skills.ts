@@ -12,6 +12,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
   type Stats,
   unlinkSync,
   writeFileSync,
@@ -383,9 +384,10 @@ async function updateManagedProjectSkillsUnlocked(
 
   const updated: string[] = [];
   const removed: string[] = [];
+  const createdDirectories: CreatedDirectory[] = [];
   const activated: { previous: ManagedFileSnapshot; current: ManagedFileSnapshot }[] = [];
   const activate = async (path: string, contents: string) => {
-    ensureOwnedManagedDirectoryInside(root, dirname(path), "Managed project-skill directory");
+    ensureOwnedManagedDirectoryInside(root, dirname(path), "Managed project-skill directory", createdDirectories);
     await options.beforeActivate?.(path, contents);
     const previous = snapshots.get(path)!;
     const current = await atomicWriteManagedExact(root, previous, contents, snapshotMode(previous), options);
@@ -425,6 +427,15 @@ async function updateManagedProjectSkillsUnlocked(
         rollbackFailures.push(`${current.path}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
+    // Creation order is parent-first. Only target directories participate;
+    // backups and pre-existing directories must survive a failed update.
+    for (const directory of createdDirectories.reverse()) {
+      try {
+        removeCreatedDirectoryIfEmpty(root, directory);
+      } catch (rollbackError) {
+        rollbackFailures.push(`${directory.path}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+      }
+    }
     if (rollbackFailures.length > 0) {
       throw new Error(
         `${error instanceof Error ? error.message : String(error)} Managed skill rollback was incomplete: ` +
@@ -453,7 +464,18 @@ function assertNoCaseAlias(parent: string, segment: string): void {
   if (alias !== undefined) throw new ManagedCaseAliasError(`Case collision with ${join(parent, alias)}`);
 }
 
-function checkManagedDirectoryChain(root: string, path: string, label: string, action: "inspect" | "create" | "require"): boolean {
+interface CreatedDirectory {
+  readonly path: string;
+  readonly info: BigIntStats;
+}
+
+function checkManagedDirectoryChain(
+  root: string,
+  path: string,
+  label: string,
+  action: "inspect" | "create" | "require",
+  created?: CreatedDirectory[],
+): boolean {
   if (realpathSync(root) !== root) throw new Error(`Managed agent folder changed: ${root}`);
   assertManagedDirectoryInfo(lstatSync(root), root, "Agent folder");
   assertManagedPathInside(root, path, label);
@@ -464,7 +486,10 @@ function checkManagedDirectoryChain(root: string, path: string, label: string, a
     let info = lstatSync(current, { throwIfNoEntry: false });
     if (!info) {
       if (action === "inspect") return false;
-      if (action === "create") mkdirSync(current, { mode: 0o700 });
+      if (action === "create") {
+        mkdirSync(current, { mode: 0o700 });
+        created?.push({ path: current, info: lstatSync(current, { bigint: true }) });
+      }
       info = lstatSync(current);
     }
     assertManagedDirectoryInfo(info, current, label);
@@ -472,9 +497,22 @@ function checkManagedDirectoryChain(root: string, path: string, label: string, a
   return true;
 }
 
-function ensureOwnedManagedDirectoryInside(root: string, path: string, label: string): string {
-  checkManagedDirectoryChain(root, path, label, "create");
+function ensureOwnedManagedDirectoryInside(root: string, path: string, label: string, created?: CreatedDirectory[]): string {
+  checkManagedDirectoryChain(root, path, label, "create", created);
   return path;
+}
+
+function removeCreatedDirectoryIfEmpty(root: string, { path, info }: CreatedDirectory): void {
+  if (!checkManagedDirectoryChain(root, path, "Managed project-skill directory", "inspect")) return;
+  const current = lstatSync(path, { bigint: true });
+  if (current.dev !== info.dev || current.ino !== info.ino || current.birthtimeNs !== info.birthtimeNs) return;
+  try {
+    // Let the filesystem enforce emptiness without enumerating operator files.
+    rmdirSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error;
+  }
 }
 
 function inspectManagedFileInsideSync(

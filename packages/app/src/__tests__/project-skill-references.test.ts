@@ -203,6 +203,41 @@ describe("managed skill file inventory", () => {
   });
 });
 
+describe("rollback of created skill directories", () => {
+  it("removes a first reference directory and its new parent, keeping backups", async () => {
+    await expect(skills.updateManagedProjectSkills(dir, {
+      ...next,
+      beforeActivate: async path => {
+        if (path === ledger) throw new Error("ledger failure");
+      },
+    })).rejects.toThrow(/ledger failure.*restored/u);
+    expect(await readdir(join(dir, "skills"))).toEqual([".mono-agent-backups"]);
+    expect(await readdir(join(dir, "skills", ".mono-agent-backups"))).toHaveLength(1);
+  });
+
+  it.each(["empty", "operator file", "replacement"])("guards the first reference directory on failure: %s", async kind => {
+    await initMonoAgentFolder({ dir });
+    const notes = join(refs, "operator.md");
+    await expect(skills.updateManagedProjectSkills(dir, {
+      ...next,
+      beforeActivate: async path => {
+        if (kind === "replacement" && path === add) {
+          await rename(refs, join(dir, "moved"));
+          await mkdir(refs);
+          throw new Error("replacement");
+        }
+        if (path !== ledger) return;
+        if (kind === "operator file") await writeFile(notes, "keep");
+        throw new Error("ledger failure");
+      },
+    })).rejects.toThrow(/restored.*retryable/u);
+    if (kind === "empty") await missing(refs);
+    else if (kind === "operator file") expect(await readFile(notes, "utf8")).toBe("keep");
+    else expect(await readdir(refs)).toEqual([]);
+    expect((await skills.checkManagedProjectSkills(dir)).ok).toBe(true);
+  });
+});
+
 describe("managed skill file transaction", () => {
   beforeEach(async () => {
     await install();
