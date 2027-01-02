@@ -82,7 +82,7 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 .bars .dim b { color: var(--text-soft); font-weight: 400; }
 .bar, .bars li::after { content: ""; display: block; width: max(2px, calc(var(--v) / var(--max) * 100%)); height: 10px; background: var(--tone, var(--accent)); border-radius: 3px; }
 .bars li::after { grid-area: 1 / 3; }
-.chart { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 8px; padding-right: 14px; color: var(--text-muted); font-size: 11px; line-height: 1.3; }
+.chart { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 8px; padding-inline-end: 14px; color: var(--text-muted); font-size: 11px; line-height: 1.3; }
 .chart figcaption { grid-column: 1 / -1; margin-bottom: 16px; font-size: 12px; }
 .chart ol { margin: 0; padding: 0; list-style: none; }
 .chart .y { grid-area: 2 / 1 / 3 / -1; display: grid; grid-template-columns: subgrid; align-content: space-between; height: var(--h, clamp(170px, 30vw, 200px)); }
@@ -98,9 +98,9 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 .dash { stroke-dasharray: 4 4; }
 .chart .x { grid-area: 3 / 2; display: flex; justify-content: space-between; margin-top: 8px; }
 .chart .x li { display: flex; justify-content: center; width: 0; white-space: nowrap; }
-/* The end labels are centred on the plot's edges while they fit 14px either side; a longer one ends at the chart's edge. */
+/* The end labels are centred on the plot's edges while they fit 14px either side; a longer last one ends at the chart's edge. */
 .chart .x li:is(:first-child, :last-child) { width: 28px; margin-inline: -14px; justify-content: flex-start; }
-.chart .x li:last-child { justify-content: flex-end; }
+.chart .x li:last-child:not(:first-child) { justify-content: flex-end; }
 .chart .x li:is(:first-child, :last-child)::before, .chart .x li:is(:first-child, :last-child)::after { content: ""; flex: 1 1 0; }
 .pin { grid-area: 2 / 2 / 3 / 3; position: absolute; left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); translate: -50% calc(-100% - 8px); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .pin.start { translate: 0 calc(-100% - 5px); }
@@ -766,7 +766,9 @@ export const VISUAL_FRAME_JS = `(() => {
  * The panels it marks (`data-kit-panel`) keep their place in one grid cell
  * (`inert`, not displayed away), so the page is as tall as its tallest panel
  * and a switch never changes its height; anything the page adds later follows
- * in the normal order, a copy of a marked part losing the kit's marks. Focus
+ * in the normal order, a copy of a marked part (and of a widget inside it)
+ * losing the kit's marks, state and controls, and the end mark stays on the
+ * last original panel however the page reorders them. Focus
  * in a step that is leaving moves to Back or Next. A `.why` the page hid stays
  * hidden. It ships in the host script's element, so nested pages get it the
  * same way.
@@ -787,19 +789,19 @@ export const VISUAL_KIT_JS = `(() => {
   // Ids in use (counted once the page is parsed), so a new one never repeats one, and an author's id is
   // used only when no other element has it.
   const taken = new Map();
-  // The parts the kit marked or made, and the ids it made.
+  // The parts the kit marked or made, and each id it made with the element it made it for.
   const owned = new WeakSet();
-  const minted = new Set();
+  const minted = new Map();
   let count = 0;
-  const fresh = () => {
+  const fresh = (element) => {
     let made;
     do made = "mono-kit-" + (count += 1); while (taken.has(made));
     taken.set(made, 1);
-    minted.add(made);
-    return made;
+    minted.set(made, element);
+    return element.id = made;
   };
   const unique = (element) => {
-    if (!element.id) element.id = fresh();
+    if (!element.id) fresh(element);
     return taken.get(element.id) > 1 ? null : element.id;
   };
   const make = (name, text) => {
@@ -813,27 +815,50 @@ export const VISUAL_KIT_JS = `(() => {
     const children = kids(box);
     return children.length > 1 && children.every((child) => tag(child) === "section") ? children : null;
   };
-  // The marks a copy of a part would carry.
-  const marks = ["data-kit-panel", "data-kit-end", "data-kit-tabs", "data-kit-bar", "data-kit-result", "data-kit-picked"];
   const mark = (element, attribute) => {
     element.setAttribute(attribute, "");
     owned.add(element);
   };
-  // A part the page adds later (a cloned panel, say) follows in the normal order: it loses the kit's marks,
-  // and the state that comes with a panel's, and never an id the kit made for the original.
-  const keep = (box) => new MutationObserver((records) => {
-    for (const record of records) {
-      for (const node of record.addedNodes) {
-        if (node.nodeType !== 1 || owned.has(node)) continue;
-        if (node.hasAttribute("data-kit-panel")) {
-          node.inert = false;
-          for (const name of ["role", "aria-labelledby", "tabindex"]) node.removeAttribute(name);
+  // Elements the page adds may be forms, whose controls shadow these: always the prototype's.
+  const method = (name) => (element, ...rest) => Element.prototype[name].call(element, ...rest);
+  const has = method("hasAttribute");
+  const read = method("getAttribute");
+  const drop = method("removeAttribute");
+  const is = method("matches");
+  // The marks a copy of a part would carry, and the state that comes with them.
+  const marks = ["data-kit-as", "data-kit-panel", "data-kit-end", "data-kit-picked", "data-kit-answered", "data-kit-choice", "data-kit-hid"];
+  const state = ["role", "aria-labelledby", "tabindex", "inert", "hidden", "aria-disabled"];
+  // One element of a copy: the kit's controls in it go, a marked part loses its marks and their state, so a
+  // copied widget reads in the normal order, and it never keeps an id the kit made for another element.
+  // What the kit marked, made or named itself, moved rather than copied, is left as it is.
+  const clean = (element) => {
+    if (owned.has(element)) return;
+    if (is(element, "[data-kit-tabs], [data-kit-bar], [data-kit-result]")) return method("remove")(element);
+    const id = read(element, "id");
+    if (minted.has(id) && minted.get(id) !== element) drop(element, "id");
+    if (marks.some((name) => has(element, name))) for (const name of [...marks, ...state]) drop(element, name);
+  };
+  // The last of the original panels still in the container carries the end mark, however the page moves
+  // them. What the page adds later (a cloned panel, say) follows in the normal order, everything in it
+  // cleaned, each element on its own.
+  const keep = (box, panels) => {
+    const end = () => {
+      const last = kids(box).filter((child) => panels.includes(child)).at(-1);
+      for (const panel of panels) panel.toggleAttribute("data-kit-end", panel === last);
+    };
+    end();
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element) || owned.has(node)) continue;
+          for (const element of [node, ...method("querySelectorAll")(node, "*")]) {
+            try { clean(element); } catch {}
+          }
         }
-        if (minted.has(node.id)) node.removeAttribute("id");
-        for (const name of marks) node.removeAttribute(name);
       }
-    }
-  }).observe(box, { childList: true });
+      end();
+    }).observe(box, { childList: true });
+  };
   const typing = (target) => target.closest("input, select, textarea, [contenteditable]") !== null;
   const name = (list, box) => {
     const before = box.previousElementSibling;
@@ -860,7 +885,7 @@ export const VISUAL_KIT_JS = `(() => {
     const buttons = panels.map((panel) => {
       const tab = make("button", panel.getAttribute("data-tab").trim());
       tab.setAttribute("role", "tab");
-      tab.id = fresh();
+      fresh(tab);
       const own = unique(panel);
       if (own !== null) tab.setAttribute("aria-controls", own);
       panel.setAttribute("role", "tabpanel");
@@ -891,7 +916,6 @@ export const VISUAL_KIT_JS = `(() => {
       select(to > last ? 0 : to < 0 ? last : to, true);
     });
     box.prepend(list);
-    mark(panels.at(-1), "data-kit-end");
     select(0, false);
   };
   const stepper = (box, panels) => {
@@ -923,19 +947,24 @@ export const VISUAL_KIT_JS = `(() => {
       go(at + step);
     });
     box.append(bar);
-    mark(panels.at(-1), "data-kit-end");
     go(0);
   };
   const quiz = (box, children) => {
     const choices = children.filter((child) => tag(child) === "button");
     // A choice never submits a form the quiz sits in.
-    for (const choice of choices) choice.type = "button";
+    for (const choice of choices) {
+      choice.type = "button";
+      mark(choice, "data-kit-choice");
+    }
     const question = children.find((child) => tag(child) === "p" && !child.classList.contains("why"));
     box.setAttribute("role", "group");
     if (question !== undefined && unique(question) !== null) box.setAttribute("aria-labelledby", question.id);
     // Only the reasons the page shows: one it hid (until-found included) stays as it is.
     const why = children.filter((child) => child.classList.contains("why") && !child.hasAttribute("hidden"));
-    for (const part of why) part.hidden = true;
+    for (const part of why) {
+      part.hidden = true;
+      mark(part, "data-kit-hid");
+    }
     const result = make("p");
     result.setAttribute("role", "status");
     mark(result, "data-kit-result");
@@ -961,25 +990,23 @@ export const VISUAL_KIT_JS = `(() => {
   // and the controls the kit makes exist when that one tells the console whether the page has any.
   document.addEventListener("DOMContentLoaded", () => {
     for (const element of document.querySelectorAll("[id]")) {
-      const own = Element.prototype.getAttribute.call(element, "id");
+      const own = read(element, "id");
       taken.set(own, (taken.get(own) || 0) + 1);
     }
-    // The mark is the script's: one the page wrote (or copied) means nothing.
-    for (const element of document.querySelectorAll("[data-kit-as]")) Element.prototype.removeAttribute.call(element, "data-kit-as");
+    // The mark is the script's: one the page wrote (or copied) on a widget means nothing.
+    for (const element of document.querySelectorAll(":is(.tabs, .stepper, .quiz)[data-kit-as]")) drop(element, "data-kit-as");
     for (const [kind, enhance] of [["tabs", tabs], ["stepper", stepper], ["quiz", quiz]]) {
       for (const box of document.querySelectorAll("." + kind)) {
         try {
-          if (tag(box) === "form" || Element.prototype.hasAttribute.call(box, "data-kit")) continue;
+          if (tag(box) === "form" || has(box, "data-kit")) continue;
           const parts = valid[kind](box);
           if (parts === null) continue;
           if (paper) {
-            if (kind !== "quiz") {
-              for (const panel of parts) mark(panel, "data-kit-panel");
-              mark(parts.at(-1), "data-kit-end");
-            }
+            if (kind !== "quiz") for (const panel of parts) mark(panel, "data-kit-panel");
           } else enhance(box, parts);
           box.setAttribute("data-kit-as", paper ? "stacked" : kind);
-          keep(box);
+          owned.add(box);
+          keep(box, kind === "quiz" ? [] : parts);
         } catch {}
       }
     }
