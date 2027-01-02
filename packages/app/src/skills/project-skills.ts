@@ -158,7 +158,7 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | \`.grid\`, \`.stat\`, \`.card\` | headline figures in a row; \`.card\` frames a group that belongs together | \`<div class="grid" style="--min:96px"><div class="stat"><small>…</small><b>…</b><span>…</span></div>\` |
 | \`.tag\` | short label, \`.tag.accent\` for a pick | \`<span class="tag accent">Pick</span>\` |
 | \`.bars\` | comparison, sorted | \`<ul class="bars" style="--max:500"><li style="--v:462"><span>Label</span><b>462 ms</b></li>\` |
-| \`.chart\` | change over time; one \`polyline\` per series, a comparison series \`.dim .dash\`; keep x labels short: the first and last sit at the chart's edges | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
+| \`.chart\` | change over time; one \`polyline\` per series, a comparison series with \`class="dim dash"\`; keep x labels short: the first and last sit at the chart's edges | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
 | \`.legend\` | series names when direct labels don't fit | \`<ul class="legend"><li class="s1">…</li>\` |
 | \`.parts\` | part of a whole, one 100% bar; text is cut where its segment is too narrow, so name narrow segments in a \`.legend\` | \`<div class="parts" role="img" aria-label="…"><i class="s1" style="--v:55">Label 55%</i>…\` |
 | \`.spark\` | small trend beside a number | \`<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="…"><polyline points="…"/></svg>\` |
