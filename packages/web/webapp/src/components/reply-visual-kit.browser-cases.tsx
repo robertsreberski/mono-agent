@@ -636,12 +636,11 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     })()`)).toEqual([true, "Which runs first?"]);
   });
 
-  it("cleans a copied panel added together with a form whose controls shadow the methods, and the frame still follows the page", async () => {
+  it("cleans a copied panel added together with a form whose controls shadow what the clean-up reads", async () => {
     const id = idFor(87);
     const html = `${TABS}<script>addEventListener("load", () => {
       const box = document.querySelector(".tabs");
       const form = document.createElement("form");
-      // querySelectorAll is the one the host script reads on what a page adds.
       form.innerHTML = ["hasAttribute", "removeAttribute", "id", "matches", "querySelectorAll", "nodeType", "localName"].map((name) => '<input name="' + name + '" aria-label="' + name + '">').join("");
       const copy = box.querySelectorAll(":scope > section")[1].cloneNode(true);
       copy.classList.add("copy");
@@ -653,6 +652,39 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
       const copy = document.querySelector(".tabs > .copy");
       return { marked: copy.hasAttribute("data-kit-panel"), inert: copy.inert, role: copy.getAttribute("role"), visible: getComputedStyle(copy).visibility, form: document.querySelectorAll(".tabs > form").length };
     })()`)).toEqual({ marked: false, inert: false, role: null, visible: "visible", form: 1 });
+  });
+
+  it("cleans a copy the page adds to a widget it holds out of the document for a while", async () => {
+    const id = idFor(98);
+    const html = `${TABS}${STEPPER}<script>addEventListener("load", () => {
+      const boxes = [...document.querySelectorAll(".tabs, .stepper")];
+      for (const box of boxes) box.remove();
+      // A task later: the removal has been delivered, and nothing in the document watches the parked widget.
+      setTimeout(() => {
+        for (const box of boxes) {
+          const copy = box.querySelector(":scope > section[inert]").cloneNode(true);
+          copy.classList.add("copy");
+          box.append(copy);
+          document.body.append(box);
+        }
+      }, 50);
+    });</script>`;
+    const frame = await open(id, html);
+    await waitFor(async () => expect(await inside(id, `document.querySelectorAll("body > :is(.tabs, .stepper) > .copy").length`)).toBe(2));
+    await settled(id, frame);
+    const boxes = await inside<Record<string, unknown>[]>(id, `[...document.querySelectorAll(".tabs, .stepper")].map((box) => {
+      const copy = box.querySelector(":scope > .copy");
+      // The ids the kit made: an id the page wrote on what it copied is the page's to repeat.
+      const ids = [...document.querySelectorAll("[id^=mono-kit-]")].map((element) => element.id);
+      return {
+        marked: copy.hasAttribute("data-kit-panel"), inert: copy.inert, role: copy.getAttribute("role"),
+        visible: getComputedStyle(copy).visibility, madeId: copy.id.startsWith("mono-kit-"),
+        below: copy.getBoundingClientRect().top >= Math.max(...[...box.querySelectorAll(":scope > [data-kit-panel]")].map((panel) => panel.getBoundingClientRect().bottom)),
+        duplicates: ids.filter((value, at) => ids.indexOf(value) !== at),
+      };
+    })`);
+    const own = { marked: false, inert: false, role: null, visible: "visible", madeId: false, below: true, duplicates: [] };
+    expect(boxes).toEqual([own, own]);
   });
 
   it("keeps every original panel in the set when the page reorders them, at the height the set had", async () => {
@@ -798,6 +830,62 @@ describe("parts at awkward sizes", { timeout: 30_000 }, () => {
     expect(edges.first).toBeGreaterThanOrEqual(0);
     // A label alone starts where a first one does, 14px before the plot, never pushed back over the y axis.
     expect(edges.alone).toBeGreaterThanOrEqual(edges.plot - 14.5);
+  });
+});
+
+/** Every page nested in a form or a div: adopted by the host script (its preamble in front) and fitted to its content. */
+const NESTED = `[...document.querySelectorAll(":is(form, div) > iframe")].map((frame) => ({
+  adopted: frame.hasAttribute("data-mono-visual") && frame.srcdoc.startsWith("<!doctype html><style data-mono-visual"),
+  fitted: frame.style.height !== "",
+}))`;
+
+describe("what a page adds, as the host script reads it", { timeout: 30_000 }, () => {
+  it("adopts a nested page inside a form whose controls shadow what the host script reads, and follows the height", async () => {
+    const id = idFor(99);
+    // One form shadows only the query for nested pages; the other what tells an element from text.
+    const html = `<p>Start</p><script>addEventListener("load", () => {
+      for (const names of [["querySelectorAll"], ["nodeType", "localName"]]) {
+        const form = document.createElement("form");
+        form.innerHTML = names.map((name) => '<input name="' + name + '" aria-label="' + name + '">').join("")
+          + '<p>In a form</p><iframe srcdoc="<p>A nested page</p>"></iframe>';
+        document.body.append(form);
+      }
+    });</script>`;
+    const frame = await open(id, html);
+    const adopted = { adopted: true, fitted: true };
+    await waitFor(async () => expect(await inside(id, NESTED)).toEqual([adopted, adopted]), { timeout: 10_000 });
+    const state = await settled(id, frame);
+    expect(state.errors).toEqual([]);
+  });
+
+  it("keeps working in a page that declares an Element class of its own, fragment or whole document", async () => {
+    const adds = `addEventListener("load", () => {
+      const more = document.createElement("div");
+      more.innerHTML = "<p>More</p>".repeat(6) + '<iframe srcdoc="<p>A nested page</p>"></iframe>';
+      document.body.append(more);
+      const box = document.querySelector(".tabs");
+      // The last panel: closed and inert where the kit runs, a plain section where it does not.
+      const copy = box.querySelector(":scope > section:last-child").cloneNode(true);
+      copy.classList.add("copy");
+      box.append(copy);
+    });`;
+    const page = `${TABS}<script>class Element {}\n${adds}</script>`;
+    const adopted = { adopted: true, fitted: true };
+    // In a fragment the kit's observer cleans the copy; in a whole document the host script alone is at work.
+    for (const [index, html] of [page, `<!doctype html><html lang="en"><head><title>Own page</title></head><body>${page}</body></html>`].entries()) {
+      const id = idFor(100 + index * 3);
+      const frame = await open(id, html);
+      await waitFor(async () => expect(await inside(id, NESTED)).toEqual([adopted]), { timeout: 10_000 });
+      const state = await settled(id, frame);
+      expect([index, state.errors]).toEqual([index, []]);
+      const copy = await inside<{ marked: boolean; inert: boolean }>(id, `(() => {
+        const copy = document.querySelector(".tabs > .copy");
+        return { marked: copy.hasAttribute("data-kit-panel"), inert: copy.inert };
+      })()`);
+      // The whole document has no kit: the page's own copy of its own section was never marked.
+      expect([index, copy]).toEqual([index, { marked: false, inert: false }]);
+      cleanup();
+    }
   });
 });
 

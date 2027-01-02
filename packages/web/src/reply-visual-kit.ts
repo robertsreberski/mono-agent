@@ -536,6 +536,10 @@ export const VISUAL_FRAME_JS = `(() => {
     assigned.set(frame, full);
     frame.srcdoc = full;
   };
+  // The native element type and its query, taken now, before any script of the page runs: a page may declare
+  // an Element of its own, and a form's controls shadow the form's own properties.
+  const NativeElement = window.Element;
+  const framesIn = NativeElement && NativeElement.prototype.querySelectorAll;
   new MutationObserver((records) => {
     let changed = false;
     for (const record of records) {
@@ -545,11 +549,10 @@ export const VISUAL_FRAME_JS = `(() => {
       }
       for (const node of record.addedNodes) {
         // Text alone is a clock or a counter more often than it is content.
-        if (node.nodeType !== 1) continue;
+        if (!(node instanceof NativeElement)) continue;
         changed = true;
         if (node.localName === "iframe") adopt(node);
-        // The prototype's: a form's control named querySelectorAll shadows it.
-        else for (const frame of Element.prototype.querySelectorAll.call(node, "iframe[srcdoc]")) adopt(frame);
+        else for (const frame of framesIn.call(node, "iframe[srcdoc]")) adopt(frame);
       }
     }
     if (changed) added();
@@ -786,8 +789,9 @@ export const VISUAL_FRAME_JS = `(() => {
  * Copies: what the page adds to a marked container later follows the panels
  * in the normal order. A copy of a marked part (a cloned panel, and any
  * widget inside it) carries the marks without being the kit's, so one
- * observer takes the marks, their state and the kit's controls off it.
- * Originals the page moves or reorders keep theirs.
+ * observer, on the document and on each marked container (so also while the
+ * page holds one out of the document), takes the marks, their state and the
+ * kit's controls off it. Originals the page moves or reorders keep theirs.
  *
  * Order: it ships in the host script's element, in front of the host script.
  * Nested pages get it the same way, and its observer, made first, runs
@@ -802,8 +806,10 @@ export const VISUAL_KIT_JS = `try { (() => {
   if (document.querySelector("style[data-mono-visual-kit]") === null) return;
   const paper = window.name === "${PAPER_FRAME_NAME}" || (script !== null && script.dataset.paper !== undefined);
   // A form's named controls shadow its own properties and methods, and the page may add a form anywhere:
-  // an element the kit has not checked is read through the prototype.
-  const proto = Element.prototype;
+  // an element the kit has not checked is read through the prototype. The native type is taken now, before
+  // any script of the page runs: a page may declare an Element of its own.
+  const NativeElement = window.Element;
+  const proto = NativeElement.prototype;
   const getter = (name) => {
     const get = Object.getOwnPropertyDescriptor(proto, name).get;
     return (element) => get.call(element);
@@ -862,17 +868,18 @@ export const VISUAL_KIT_JS = `try { (() => {
   // Made now, before the host script makes its own observer, so this one runs first: what the page adds
   // to a marked container is cleaned, each element on its own, before the host script measures the page.
   // What the kit marked or made, moved rather than copied, is left as it is.
-  new MutationObserver((records) => {
+  const watch = new MutationObserver((records) => {
     for (const record of records) {
       if (!owned.has(record.target) || !has(record.target, "data-kit-as")) continue;
       for (const node of record.addedNodes) {
-        if (!(node instanceof Element) || owned.has(node)) continue;
+        if (!(node instanceof NativeElement) || owned.has(node)) continue;
         for (const element of [node, ...all(node, "*")]) {
           try { clean(element); } catch {}
         }
       }
     }
-  }).observe(document, { childList: true, subtree: true });
+  });
+  watch.observe(document, { childList: true, subtree: true });
   const typing = (target) => target.closest("input, select, textarea, [contenteditable]") !== null;
   // The tab list's name: the container's own label, else the heading right before it, else "Views".
   const label = (list, box) => {
@@ -1024,6 +1031,9 @@ export const VISUAL_KIT_JS = `try { (() => {
           if (!paper) enhance(box, parts);
           else if (kind !== "quiz") for (const panel of parts) mark(panel, "data-kit-panel");
           mark(box, "data-kit-as", paper ? "stacked" : kind);
+          // The container itself too: what the page adds while it holds the container out of the document
+          // is then still seen. In the document it is the same observer, told of each addition once.
+          watch.observe(box, { childList: true });
         } catch {}
       }
     }
