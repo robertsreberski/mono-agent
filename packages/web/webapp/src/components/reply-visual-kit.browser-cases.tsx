@@ -379,7 +379,8 @@ describe("quiz", { timeout: 30_000 }, () => {
 });
 
 const ENHANCED = `({
-  kit: document.querySelectorAll("[data-kit]").length,
+  kit: document.querySelectorAll("[data-kit-as]:not([data-kit-as=stacked])").length,
+  stacked: document.querySelectorAll("[data-kit-as=stacked]").length,
   added: document.querySelectorAll("[role=tablist], [data-kit-bar], .quiz > [role=status]").length,
   inert: document.querySelectorAll("[inert]").length,
   hidden: document.querySelectorAll(".why[hidden]").length,
@@ -391,7 +392,7 @@ describe("what the behaviours leave alone", { timeout: 30_000 }, () => {
     const html = `<!doctype html><html lang="en"><head><title>Own page</title></head><body>${TABS}${STEPPER}${QUIZ}</body></html>`;
     const frame = await open(id, html);
     await settled(id, frame);
-    expect(await inside(id, ENHANCED)).toEqual({ kit: 0, added: 0, inert: 0, hidden: 0 });
+    expect(await inside(id, ENHANCED)).toEqual({ kit: 0, stacked: 0, added: 0, inert: 0, hidden: 0 });
   });
 
   it("does nothing on other markup that happens to use the same class names", async () => {
@@ -405,7 +406,7 @@ describe("what the behaviours leave alone", { timeout: 30_000 }, () => {
     ].join("\n");
     const frame = await open(id, html);
     await settled(id, frame);
-    expect(await inside(id, ENHANCED)).toEqual({ kit: 0, added: 0, inert: 0, hidden: 0 });
+    expect(await inside(id, ENHANCED)).toEqual({ kit: 0, stacked: 0, added: 0, inert: 0, hidden: 0 });
   });
 
   it("gives a page nested in a visual the same behaviours", async () => {
@@ -459,16 +460,17 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
         lists: document.querySelectorAll("[role=tablist]").length,
         name: list.getAttribute("aria-labelledby") && document.getElementById(list.getAttribute("aria-labelledby")).textContent,
         controls: tabs.map((tab) => tab.getAttribute("aria-controls") && document.getElementById(tab.getAttribute("aria-controls")).getAttribute("data-tab")),
-        forms: document.querySelectorAll("form[data-kit]").length,
-        stepper: document.querySelector(".stepper").getAttribute("data-kit"),
-        quiz: document.querySelector("div.quiz").getAttribute("data-kit"),
+        forms: document.querySelectorAll("form[data-kit-as]").length,
+        blank: document.querySelectorAll(".tabs[data-kit-as]").length,
+        stepper: document.querySelector(".stepper").getAttribute("data-kit-as"),
+        quiz: document.querySelector("div.quiz").getAttribute("data-kit-as"),
         widths: tabs.map((tab) => Math.round(tab.getBoundingClientRect().width)),
         errors: [...(window.__monoErrors || [])],
       };
     })()`);
     expect(result).toMatchObject({
       // The author's duplicate "twice" stays as written; nothing the kit made adds to it.
-      duplicates: ["twice"], lists: 1, name: "Plans", controls: ["A", null], forms: 0, stepper: "stepper", quiz: "quiz", errors: [],
+      duplicates: ["twice"], lists: 1, name: "Plans", controls: ["A", null], forms: 0, blank: 1, stepper: "stepper", quiz: "quiz", errors: [],
     });
     // A one-letter tab is still a thumb-sized target on a touch screen.
     for (const width of result.widths as number[]) expect(width).toBeGreaterThanOrEqual(webkit ? 44 : 1);
@@ -508,6 +510,69 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     expect(units[1]!.tile).toMatch(/^(?:calc\()?(?:10%|14px)\)? 100%$/u);
     expect(units[1]!.fill).toContain("70%");
   });
+
+  it("reveals only the reasons it hid, never one the page hid", async () => {
+    const id = idFor(77);
+    const html = `<div class="quiz"><p>Pick</p><button data-right>Yes</button><button>No</button><p class="why" id="shown">Shown after.</p><p class="why" hidden id="draft">A draft.</p><p class="why" hidden="until-found" id="found">Found by search.</p></div>`;
+    await settled(id, await open(id, html));
+    const read = `["shown", "draft", "found"].map((name) => document.getElementById(name).getAttribute("hidden"))`;
+    expect(await inside(id, read)).toEqual(["", "", "until-found"]);
+    await commands.clickInReplyVisual(id, "button", "Yes");
+    expect(await inside(id, read)).toEqual([null, "", "until-found"]);
+  });
+
+  it("lets a copy of a panel, open or closed, follow in the normal order like anything added later", async () => {
+    const id = idFor(78);
+    const html = `${TABS}${STEPPER}<script>addEventListener("load", () => {
+      for (const box of document.querySelectorAll(".tabs, .stepper")) {
+        const [open, closed] = box.querySelectorAll(":scope > section");
+        for (const [panel, name] of [[open, "open"], [closed, "closed"]]) {
+          const copy = panel.cloneNode(true);
+          copy.classList.add("copy-" + name);
+          copy.firstElementChild.textContent = "A copy";
+          box.append(copy);
+        }
+      }
+    });</script>`;
+    await settled(id, await open(id, html));
+    const boxes = await inside<{ copies: Record<string, unknown>[]; panel: number }[]>(id, `[...document.querySelectorAll(".tabs, .stepper")].map((box) => ({
+      panel: Math.max(...[...box.querySelectorAll(":scope > [data-kit-panel]")].map((panel) => panel.getBoundingClientRect().bottom)),
+      copies: [...box.querySelectorAll(":scope > .copy-open, :scope > .copy-closed")].map((copy) => ({
+        name: copy.className,
+        top: copy.getBoundingClientRect().top,
+        marked: copy.hasAttribute("data-kit-panel"),
+        inert: copy.closest("[inert]") !== null,
+        visible: getComputedStyle(copy).visibility === "visible",
+        role: copy.getAttribute("role"),
+        madeId: copy.id.startsWith("mono-kit-"),
+      })),
+    }))`);
+    expect(boxes).toHaveLength(2);
+    for (const box of boxes) {
+      expect(box.copies.map((copy) => copy.name)).toEqual(["copy-open", "copy-closed"]);
+      for (const copy of box.copies) {
+        expect(copy).toMatchObject({ marked: false, inert: false, visible: true, role: null, madeId: false });
+        expect(copy.top as number).toBeGreaterThanOrEqual(box.panel);
+      }
+    }
+  });
+
+  it("keeps long first and last x labels inside a chart on a narrow screen", async () => {
+    await page.viewport(320, 800);
+    const id = idFor(79);
+    const html = `<figure class="chart"><figcaption>Cost over time</figcaption><ol class="y"><li>40</li><li>20</li><li>0</li></ol><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,80 50,50 100,20"/></svg><ol class="x"><li>Year zero</li><li>10 years</li><li>20 years on</li></ol></figure>`;
+    const state = await settled(id, await open(id, html));
+    expect(state.overflowX).toBe(0);
+    const edges = await inside<{ chart: number[]; first: number; last: number }>(id, `(() => {
+      const chart = document.querySelector(".chart").getBoundingClientRect();
+      const range = (li) => { const r = document.createRange(); r.selectNodeContents(li); return r.getBoundingClientRect(); };
+      const labels = [...document.querySelectorAll(".chart .x li")].map(range);
+      return { chart: [chart.left, chart.right], first: labels[0].left, last: labels.at(-1).right };
+    })()`);
+    // The last ends at the chart's edge, not past it; the first stays on the page.
+    expect(edges.last).toBeLessThanOrEqual(edges.chart[1]! + 0.5);
+    expect(edges.first).toBeGreaterThanOrEqual(0);
+  });
 });
 
 /** Computed layout of every element marked `data-probe`, in order, with its ::before content. */
@@ -544,21 +609,26 @@ describe("pages written before the design system", { timeout: 30_000 }, () => {
       `<div class="${name}stepper" data-probe="stepper-head"><h3 data-probe="stepper-h3">Head</h3><section>One</section><section>Two</section></div>`,
       `<div class="${name}quiz" data-probe="quiz-none"><p>No right answer</p><button data-probe="quiz-button">A</button><p class="why" data-probe="quiz-why">Why</p></div>`,
       `<div class="${name}quiz" data-kit="off" data-probe="quiz-off"><p>Off</p><button data-right data-probe="quiz-off-button">A</button><p class="why" data-probe="quiz-off-why">Why</p></div>`,
+      // What the script turns down gets nothing from the kit: a blank tab name, a form, a data-kit of the page's own.
+      `<div class="${name}tabs" data-probe="tabs-blank"><section data-tab="X" data-probe="tabs-blank-x">x</section><section data-tab=" " data-probe="tabs-blank-b">blank</section></div>`,
+      `<form class="${name}quiz" data-probe="quiz-form"><button data-right data-probe="quiz-form-button">Yes</button></form>`,
+      `<div class="${name}quiz" data-kit="quiz" data-probe="quiz-own"><p>Own</p><button data-right data-probe="quiz-own-button">A</button><p class="why" data-probe="quiz-own-why">Why</p></div>`,
     ].join("");
     const id = idFor(75);
     // The reference: the same markup under class names the kit does not know.
     await settled(id, await open(id, `<div>${foreign("")}</div><iframe srcdoc="${foreign("x-").replaceAll("\"", "&quot;")}"></iframe>`));
     const here = await inside<unknown[][]>(id, PROBE);
     const reference = await inside<unknown[][]>(id, PROBE, true);
-    expect(here.length).toBeGreaterThan(15);
+    expect(here.length).toBeGreaterThan(25);
     expect(here).toEqual(reference);
-    expect(await inside(id, ENHANCED)).toMatchObject({ kit: 4, added: 0, inert: 0 });
+    expect(await inside(id, ENHANCED)).toMatchObject({ kit: 0, stacked: 0, added: 0, inert: 0 });
     // Hidden stays hidden under every kit rule that lays a part out.
-    const hidden = `<article class="doc"><section hidden id="a">A</section></article><div class="deck"><section hidden id="b">B</section></div><div class="compare"><div hidden id="c">C</div></div><div class="split"><div hidden id="d">D</div></div>`;
+    const hidden = `<article class="doc"><section hidden id="a">A</section><section hidden id="#">E</section></article><div class="deck"><section hidden id="b">B</section></div><div class="compare"><div hidden id="c">C</div></div><div class="split"><div hidden id="d">D</div></div>`;
     cleanup();
     const other = idFor(76);
     await settled(other, await open(other, hidden));
-    expect(await inside(other, `["a", "b", "c", "d"].map((name) => getComputedStyle(document.getElementById(name)).display)`)).toEqual(["none", "none", "none", "none"]);
+    // An element whose id is "#" included: nothing in the rule can leave out a real element.
+    expect(await inside(other, `["a", "#", "b", "c", "d"].map((name) => getComputedStyle(document.getElementById(name)).display)`)).toEqual(["none", "none", "none", "none", "none"]);
   });
 });
 
@@ -586,13 +656,13 @@ describe("the PDF export's paper frame", { timeout: 30_000 }, () => {
     try {
       await waitFor(async () => expect(await inside(id, "document.readyState")).toBe("complete"), { timeout: 10_000 });
       await new Promise((settle) => setTimeout(settle, 1_000));
-      expect(await inside(id, ENHANCED)).toEqual({ kit: 0, added: 0, inert: 0, hidden: 0 });
+      expect(await inside(id, ENHANCED)).toEqual({ kit: 0, stacked: 4, added: 0, inert: 0, hidden: 0 });
       const stacked = await inside<{ labels: string[]; steps: number[]; why: boolean }>(id, `({
         labels: [...document.querySelectorAll(".tabs > section")].map((panel) => getComputedStyle(panel, "::before").content),
         steps: [...document.querySelectorAll(".stepper > section")].map((panel) => Math.round(panel.getBoundingClientRect().top)),
         why: getComputedStyle(document.querySelector(".why")).display !== "none",
       })`);
-      const nested = await inside<{ kit: number; steps: number }>(id, `({ kit: document.querySelectorAll("[data-kit]").length, steps: document.querySelectorAll(".stepper > section").length })`, true);
+      const nested = await inside<{ kit: number; steps: number }>(id, `({ kit: document.querySelectorAll("[data-kit-as]:not([data-kit-as=stacked])").length, steps: document.querySelectorAll(".stepper > section").length })`, true);
       expect(stacked.labels).toEqual(['"Monthly"', '"Yearly"', '"Team"']);
       expect(stacked.steps).toEqual([...stacked.steps].sort((a, b) => a - b));
       expect(new Set(stacked.steps).size).toBe(3);
