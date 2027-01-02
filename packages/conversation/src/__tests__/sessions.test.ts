@@ -37,7 +37,8 @@ describe("createRuntimeSessionStore", () => {
     store.save("conv-1", "ps-1", undefined, 1, "revision-1", "openai-codex:gpt-5.6-terra", { failureUsed: true }, { previousUser: "Fictional question", previousAssistant: "Fictional answer" });
     expect(store.list()).toEqual([{ conversationId: "conv-1", providerSessionId: "ps-1", providerSessionRevision: 1,
       historyVersion: "revision-1", modelKey: "openai-codex:gpt-5.6-terra", createdAt: 1000, lastActivityAt: 1000, busy: false }]);
-    expect(store.acquire("conv-1")?.previousMemoryExchange).toEqual({ previousUser: "Fictional question", previousAssistant: "Fictional answer" });
+    expect(store.acquire("conv-1")).toMatchObject({ recovery: { failureUsed: true },
+      previousMemoryExchange: { previousUser: "Fictional question", previousAssistant: "Fictional answer" } });
   });
 
   it("lists read-only snapshots of live session records", () => {

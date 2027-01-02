@@ -443,8 +443,9 @@ export class ConversationHarnessImpl implements ConversationHarness {
           reason: accepted ? "session_unavailable" : "internal_error" };
       }
       // prepareCommit(synced) publishes exactly revision + 1 (durable-history.ts),
-      // matching the turn path's saveSession.
-      this.saveSession(conversationId, sessionId, record, revision + 1, undefined, modelKey);
+      // matching the turn path's saveSession. Compaction adds no exchange, so
+      // the last completed one still describes this conversation.
+      this.saveSession(conversationId, sessionId, record, revision + 1, undefined, modelKey, undefined, record?.previousMemoryExchange);
       return {
         status: outcome!.status,
         ...(outcome!.status === "succeeded" && outcome!.previewSupported === true ? { previewSupported: true } : {}),

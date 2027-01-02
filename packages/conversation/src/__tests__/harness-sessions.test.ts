@@ -234,7 +234,7 @@ async function manualFixture(options: {
       model: parseMonoRuntimeModelReference(selected), ...(options.defaultPrivateEndpoint ? { isPrivateProvider: null } : {}),
     } };
   };
-  const makeHarness = () => createConversationHarness({ identityPath, runtime: fake.runtime, model, historyStore,
+  const makeHarness = (extra: Partial<Parameters<typeof createConversationHarness>[0]> = {}) => createConversationHarness({ ...extra, identityPath, runtime: fake.runtime, model, historyStore,
     session, sessionsRoot: join(root, "pi"), runtimeOptionsForRequest,
     ...(options.withContext1M ? {
       ...(options.context1MOnlyInHook ? {} : { runtimeOptions: { context1MModels: { [`${model.provider}:${model.model}`]: true } } }),
@@ -300,6 +300,18 @@ describe("ConversationHarness manual compaction", () => {
     expect(fake.calls[2]?.options.messages).toHaveLength(1);
     expect(fake.refreshedSessions).toHaveLength(refreshed);
     expect(await revision()).toBe(3);
+  });
+
+  it("keeps the previous exchange for the recall filter across a warm compaction", async () => {
+    const { makeHarness } = await manualFixture();
+    const load = vi.fn<MemoryStore["load"]>().mockResolvedValue(undefined);
+    const harness = makeHarness({ memory: { ...createSpyMemoryStore().store, load }, memoryRecallFilter: true });
+    const turn = (message: string) => ({ ...request("manual", message), captureSpeakerKind: "human-turn" as const, metadata: { source: "web" } });
+    await harness.run(turn("first"));
+    await expect(harness.compactConversation!("manual")).resolves.toMatchObject({ status: "succeeded" });
+    await harness.run(turn("next"));
+    expect(load.mock.calls.at(-1)?.[2]).toMatchObject({ retainedContext: true,
+      recallFilter: { message: "next", previousUser: "first", previousAssistant: "answer" } });
   });
 
   it("seeds a create-on-miss session exactly like a cold turn and resumes it after restart", async () => {
