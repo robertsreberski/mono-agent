@@ -1,10 +1,13 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runCli } from "../cli.js";
+import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import { initMonoAgentFolder } from "../setup/init.js";
+import { BUNDLED_PROJECT_SKILLS, PROJECT_SKILL_MANIFEST_PATH, updateManagedProjectSkills } from "../skills/project-skills.js";
 import { installComposerSkill } from "../setup/install-skill.js";
 
 const tempDirs: string[] = [];
@@ -98,5 +101,53 @@ describe("runCli install-skill --project --check --json", () => {
       stdoutSpy.mockRestore();
       process.chdir(previousCwd);
     }
+  });
+
+  it("lists drift by file in text and validation, retaining the per-skill JSON and error envelopes", async () => {
+    const dir = await realpath(await tempHome());
+    await initMonoAgentFolder({ dir });
+    const name = "mono-agent-visuals";
+    await updateManagedProjectSkills(dir, { bundle: {
+      ...BUNDLED_PROJECT_SKILLS,
+      [name]: { ...BUNDLED_PROJECT_SKILLS[name], "references/change.md": "prior", "references/drop.md": "prior" },
+    } });
+    const changed = join(dir, "skills", name, "references", "change.md");
+    const dropped = join(dir, "skills", name, "references", "drop.md");
+    await writeFile(changed, "operator edit");
+    const context = async () => (await validateMonoAgentFolder({
+      cwd: dir, configPath: join(dir, "mono-agent.config.json"), env: {}, liveness: false, allowFilesystemWrites: false,
+    })).sections.find(section => section.id === "context")!;
+    const check = async (...flags: string[]) => {
+      const previous = process.cwd();
+      const out: string[] = [];
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(chunk => { out.push(String(chunk)); return true; });
+      try {
+        process.chdir(dir);
+        expect(await runCli(["install-skill", "--project", "--check", ...flags])).toBe(1);
+        return out.join("");
+      } finally {
+        process.chdir(previous);
+        stdout.mockRestore();
+      }
+    };
+    const report = await context();
+    expect(report.status).toBe("waiting");
+    for (const text of [await check(), report.details.join("\n")]) {
+      expect(text).toContain(`${changed}: modified`);
+      expect(text).toContain(`${dropped}: stale (no longer bundled`);
+    }
+    expect(JSON.parse(await check("--json"))).toEqual({
+      ok: false,
+      skills: Object.keys(BUNDLED_PROJECT_SKILLS).map(key => ({
+        name: key, path: join(dir, "skills", key, "SKILL.md"), status: key === name ? "modified" : "ready",
+      })),
+    });
+    await writeFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "not JSON");
+    expect(JSON.parse(await check("--json"))).toEqual({
+      ok: false, error: { code: "project-skills-check-failed", message: expect.stringContaining("Invalid JSON") },
+    });
+    const invalid = await context();
+    expect(invalid.status).toBe("error");
+    expect(invalid.details.join("\n")).toContain("Invalid JSON");
   });
 });

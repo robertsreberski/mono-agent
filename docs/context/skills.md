@@ -89,14 +89,61 @@ The web console derives its picker from the running agent's authoritative skill 
 
 Typing `$` filters available skills by exact, prefix, fuzzy-name, and description matches. Choosing a result only inserts the canonical reference at the caret; it never sends the draft. The runtime refreshes its bounded registry snapshot after installed skill files change, so the console does not need a rebuild.
 
-The file `skills/.mono-agent-managed.json` records the installed version and SHA-256 of each managed copy. Check drift without writing, or update only unchanged managed copies:
+## Supporting files
+
+A bundled project skill can include `references/<slug>.md` beside `SKILL.md`.
+The slug uses lowercase letters and digits, with single hyphens between
+words. Managed references occupy one directory level, not a nested tree.
+`init` writes the whole skill. The index, picker and `ReadSkill` still use only
+`SKILL.md`; no reference text is automatically added to the prompt.
+
+For example, a `research` skill could say:
+
+> For the review checklist, use `Read` on `references/review.md` relative to
+> this skill's directory (`skills/research/references/review.md` from the
+> default workspace).
+
+`ReadSkill` reports the absolute skill directory. The workspace-relative
+alternative helps when the body was inlined without that note. `Read` still
+needs permission to read the resolved file. The default agent workspace
+contains `./skills`. In a separate workspace, a restrictive sandbox can deny
+`Read` even when `ReadSkill` succeeds: `context.skillsRoot` does not add a
+readable root. Only use references under permitted roots and outside protected
+paths, with `Read` enabled.
+
+## Check and update managed files
+
+`skills/.mono-agent-managed.json` records the installed bundle version and
+SHA-256 of each managed file. Review drift before applying an update:
 
 ```bash
 mono-agent install-skill --project --check
 mono-agent install-skill --project --update
 ```
 
-Update writes atomically and retains the previous managed files under `skills/.mono-agent-backups/`. A missing or stale unchanged copy can be repaired; an operator-modified or colliding copy is never overwritten and requires manual reconciliation. `mono-agent validate` reports managed drift.
+The read-only check and `mono-agent validate` name the affected files and
+reasons. `--check --json` keeps one row per skill, with `path` pointing to
+`SKILL.md`. An active skill reports its most important issue: `collision`,
+`modified`, `missing`, `stale`, then `ready` if all files are current.
+A reference no longer in the bundle is stale until its managed copy or its
+already-missing file's record is removed. A version change alone doesn't make
+unchanged files stale.
+
+`--update` repairs missing files and replaces or removes only copies that
+match the ledger. A file at an unrecorded target is a collision even if its
+bytes match. Reconcile collisions and modified files manually before retrying.
+The updater leaves unrelated files and directories alone. It backs up the old
+ledger and changed or removed files under `skills/.mono-agent-backups/<change>/`,
+preserving their relative paths. It publishes each file separately and the
+ledger last. On a handled failure it rolls back only changes it can still
+verify, reporting the backup path if recovery is needed.
+
+Older single-file (v1) ledgers still check cleanly when their files match.
+Explicit `--update` migrates the ledger to v2 even if no skill needs rewriting.
+Maintenance is forward-only: keep the v1 backup for deliberate recovery with
+compatible tooling. Don't use an older binary to repair or downgrade a v2
+installation. An invalid, unsupported or newer ledger requires a compatible
+binary or a valid backup.
 
 ## The per-skill byte cap
 

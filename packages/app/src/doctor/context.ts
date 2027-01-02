@@ -6,6 +6,7 @@ import {
   checkManagedProjectSkills,
   isRetiredProjectSkillName,
   managedProjectSkillsExist,
+  projectSkillDriftDetails,
 } from "../skills/project-skills.js";
 import type { ValidationSection, ValidationStatus } from "./doctor-types.js";
 import type { ValidateMonoAgentFolderOptions } from "./options.js";
@@ -96,18 +97,24 @@ export async function contextSection(config: MonoAgentConfig, cwd: string, setti
     details.push("Skills are selected but context.skillsRoot is not set.");
   }
 
-  if (await managedProjectSkillsExist(cwd)) {
-    const managed = await checkManagedProjectSkills(cwd);
-    const drift = managed.statuses.filter((entry) => entry.status !== "ready");
-    if (drift.length === 0) {
-      details.push(`Managed project skills: current (${managed.manifestVersion ?? "unknown version"}).`);
-    } else {
-      if (status === "ok") status = "waiting";
-      details.push(
-        `Managed project skill drift: ${drift.map((entry) => `${entry.name}=${entry.status}`).join(", ")}. ` +
-        "Run `mono-agent install-skill --project --check`; use --update only after reconciling modified copies.",
-      );
+  try {
+    if (await managedProjectSkillsExist(cwd)) {
+      const managed = await checkManagedProjectSkills(cwd);
+      const drift = managed.statuses.filter((entry) => entry.status !== "ready");
+      if (drift.length === 0) {
+        details.push(`Managed project skills: current (${managed.manifestVersion ?? "unknown version"}).`);
+      } else {
+        if (status === "ok") status = "waiting";
+        details.push(
+          `Managed project skill drift: ${drift.map((entry) => `${entry.name}=${entry.status}`).join(", ")}. ` +
+          "Run `mono-agent install-skill --project --check`; use --update only after reconciling modified copies.",
+        );
+        details.push(...drift.flatMap(projectSkillDriftDetails));
+      }
     }
+  } catch (error) {
+    status = "error";
+    details.push(`Managed project skills: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   return { id: "context", label: "Context & skills", status, details };

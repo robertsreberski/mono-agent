@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let managed project skills include Markdown references. Show affected files
+  in `install-skill --project --check` and `validate`. Explicit `--update`
+  migrates the ledger without rewriting unchanged files; use a v2-capable CLI
+  for subsequent updates.
 - Stop "Conversation unavailable" from replacing a conversation in the web
   console while its messages load, earlier ones are added, or a scheduled
   conversation refreshes.

@@ -1406,9 +1406,9 @@ Copies the bundled `mono-agent-composer` skill into the harness skill folders (`
 | `--force` | Overwrite an existing installed skill. |
 | `--no-docs-mcp` | Install only the composer skill. Does not remove or change an existing MCP entry. |
 | `--project` | Operate on the [managed project skills](/context/skills/#skills-generated-with-every-agent) and report or retire legacy managed skill state in the current agent folder. |
-| `--check` | Report version/hash drift without writing. Requires `--project`. |
-| `--update` | Back up and atomically update missing/stale unchanged managed copies, and remove a retired file only when its manifest ownership and exact bytes match. Refuses modified/colliding copies. Requires `--project`. |
-| `--json` | With `--project --check`, emit `{ ok, skills }`, where each entry is `{ name, status, path }`; retirement adds `retired-managed`, `retired-missing`, `retired-modified`, and `retired-collision`. `ok` is true only when every active managed skill is `ready` and no retired state remains; otherwise the exit code is `1`. Requires `--project --check`. |
+| `--check` | Report drift by skill without writing. Text output names affected files and reasons. Requires `--project`. |
+| `--update` | Repair missing files, back up and replace stale copies, and remove dropped references or retired files only when their recorded hashes match. Migrates single-file ledgers to v2. Refuses modified/colliding copies. Requires `--project`. |
+| `--json` | With `--project --check`, emit `{ ok, skills }`, with one `{ name, status, path }` entry per skill (`path` points to `SKILL.md` even for reference drift); retirement adds `retired-managed`, `retired-missing`, `retired-modified`, and `retired-collision`. `ok` is true only when every active managed skill is `ready` and no retired state remains; otherwise the exit code is `1`. Requires `--project --check`. |
 
 ```bash
 mono-agent install-skill                       # both targets
