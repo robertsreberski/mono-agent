@@ -173,6 +173,20 @@ async function settled(id: string, frame: HTMLIFrameElement): Promise<PageState>
   return await inside<PageState>(id, STATE);
 }
 
+/**
+ * The one page nested in a visual is parsed, enhanced and loaded, and its frame fits it. Its page reports
+ * its height after the visual's own is ready, so on a slow machine the visual grows once more then: wait for
+ * that before asking whether the visual's height has settled.
+ */
+async function nestedReady(id: string): Promise<void> {
+  await waitFor(async () => {
+    const inner = await inside<{ state: string; height: number }>(id, `({ state: document.readyState, height: Math.ceil(document.documentElement.getBoundingClientRect().height) })`, true);
+    const box = await inside<number>(id, `Math.round(document.querySelector("iframe").getBoundingClientRect().height)`);
+    expect(inner.state).toBe("complete");
+    expect(Math.abs(box - inner.height)).toBeLessThanOrEqual(1);
+  }, { timeout: 10_000 });
+}
+
 afterEach(async () => {
   cleanup();
   clearReplyImageBlobs();
@@ -448,10 +462,9 @@ describe("what the behaviours leave alone", { timeout: 30_000 }, () => {
     const id = idFor(55);
     const html = `<p>Outer</p><iframe srcdoc="${TABS.replaceAll("\"", "&quot;")}"></iframe>`;
     const frame = await open(id, html);
+    await nestedReady(id);
+    expect(await inside(id, `document.querySelectorAll("[role=tab]").length`, true)).toBe(3);
     await settled(id, frame);
-    await waitFor(async () => {
-      expect(await inside(id, `document.querySelectorAll("[role=tab]").length`, true)).toBe(3);
-    });
   });
 });
 
@@ -781,7 +794,9 @@ describe("pages written before the design system", { timeout: 30_000 }, () => {
     // The same elements in a page with no kit at all, at the kit's root size, are the reference.
     const html = `<div id="here">${plain}</div><iframe srcdoc="${`<!doctype html><style>:root{font:14px/1.5 var(--font-sans)}body{margin:0}</style>${plain}`.replaceAll("\"", "&quot;")}"></iframe>`;
     const id = idFor(74);
-    await settled(id, await open(id, html));
+    const frame = await open(id, html);
+    await nestedReady(id);
+    await settled(id, frame);
     const here = await inside<unknown[][]>(id, PROBE);
     const reference = await inside<unknown[][]>(id, PROBE, true);
     expect(here).toHaveLength(9);
@@ -805,7 +820,9 @@ describe("pages written before the design system", { timeout: 30_000 }, () => {
     ].join("");
     const id = idFor(75);
     // The reference: the same markup under class names the kit does not know.
-    await settled(id, await open(id, `<div>${foreign("")}</div><iframe srcdoc="${foreign("x-").replaceAll("\"", "&quot;")}"></iframe>`));
+    const frame = await open(id, `<div>${foreign("")}</div><iframe srcdoc="${foreign("x-").replaceAll("\"", "&quot;")}"></iframe>`);
+    await nestedReady(id);
+    await settled(id, frame);
     const here = await inside<unknown[][]>(id, PROBE);
     const reference = await inside<unknown[][]>(id, PROBE, true);
     expect(here.length).toBeGreaterThan(25);
@@ -844,6 +861,7 @@ describe("the PDF export's paper frame", { timeout: 30_000 }, () => {
     document.body.append(paper);
     try {
       await waitFor(async () => expect(await inside(id, "document.readyState")).toBe("complete"), { timeout: 10_000 });
+      await nestedReady(id);
       await new Promise((settle) => setTimeout(settle, 1_000));
       expect(await inside(id, ENHANCED)).toEqual({ kit: 0, stacked: 4, added: 0, inert: 0, hidden: 0 });
       const stacked = await inside<{ labels: string[]; steps: number[]; why: boolean }>(id, `({
