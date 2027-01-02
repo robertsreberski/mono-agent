@@ -151,7 +151,7 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | \`.grid\`, \`.stat\`, \`.card\` | headline figures | \`<div class="grid" style="--min:96px"><div class="stat"><small>…</small><b>…</b><span>…</span></div>\` |
 | \`.tag\` | short label, \`.tag.accent\` for a pick | \`<span class="tag accent">Pick</span>\` |
 | \`.bars\` | comparison, sorted | \`<ul class="bars" style="--max:500"><li style="--v:462"><span>Label</span><b>462 ms</b></li>\` |
-| \`.chart\` | change over time; one \`polyline\` per series | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
+| \`.chart\` | change over time; one \`polyline\` per series; keep x labels short: the first and last sit at the chart's edges | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
 | \`.legend\` | series names when direct labels don't fit | \`<ul class="legend"><li class="s1">…</li>\` |
 | \`.parts\` | part of a whole, one 100% bar | \`<div class="parts" role="img" aria-label="…"><i class="s1" style="--v:55">Label 55%</i>…\` |
 | \`.spark\` | small trend beside a number | \`<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="…"><polyline points="…"/></svg>\` |
@@ -340,7 +340,7 @@ Every part of the example is a kit class; it has no CSS of its own.
 `,
   "references/deck.md": `# Deck
 
-For an argument or a decision the reader follows one step at a time: a short presentation inside the answer. Each slide is a \`section\` of \`<div class="deck">\`; the kit frames and numbers them. The opening \`section.title\` and a one-statement \`section.big\` are about 16:10 on a wide frame; the other slides are as tall as their content. Start from the rules and kit in the core (\`SKILL.md\`).
+For an argument or a decision the reader follows one step at a time: a short presentation inside the answer. Each slide is a \`section\` of \`<div class="deck">\`; the kit frames and numbers them. Only the opening \`section.title\` and a one-statement \`section.big\` keep a tall frame, about 16:10 on a wide frame; the other slides take the height of their content, with a modest minimum. Start from the rules and kit in the core (\`SKILL.md\`).
 
 **Page order:** the answer (opening \`section.title\`) → why it matters → one claim with its evidence per slide → the recommendation (\`section.big\` or a last slide with the next steps).
 
