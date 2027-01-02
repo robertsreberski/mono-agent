@@ -77,7 +77,7 @@ describe("managed project skills", () => {
       selectedSkills: ["mono-agent-memory"],
       skillDisclosure: "index",
     });
-    expect(PROJECT_SKILL_VERSION).toBe("2.5.0");
+    expect(PROJECT_SKILL_VERSION).toBe("2.6.0");
     expect(await readFile(join(dir, "skills", "mono-agent-visuals", "SKILL.md"), "utf8")).toContain("Use 100% width: no `max-width`, centring or side padding");
     expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
     await expect(access(join(dir, "skills", RETIRED, "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -99,6 +99,24 @@ describe("managed project skills", () => {
     expect(visuals).toContain("Use `flowchart TD` so flows read top-down");
     expect(visuals).toContain("Sound starts after a tap");
     expect(visuals).toContain('navigator.wakeLock.request("screen")');
+    // A core that writes a data visual on its own, then one section per use case, each after a marker for its later file.
+    const markers = [...visuals.matchAll(/^<!-- reference: references\/([a-z-]+)\.md -->\n## (.+)$/gmu)].map((match) => [match[1], match[2]]);
+    expect(markers).toEqual([
+      ["data-visual", "Data visual"], ["infographic", "Infographic"], ["deck", "Deck"], ["lesson", "Lesson"], ["interactive-guide", "Interactive guide"],
+    ]);
+    const core = visuals.slice(0, visuals.indexOf("<!-- reference:"));
+    expect(core.split("\n").length).toBeLessThanOrEqual(200);
+    for (const [, section] of markers) expect(core).toContain(`| ${section} |\n`);
+    for (const heading of ["## 1. Choose the form", "## 2. Plan in three lines", "## 3. Rules for every page", "## 4. The kit", "## 5. Data examples", "## 6. Publishing", "## 7. Check before you send"]) {
+      expect(core).toContain(heading);
+    }
+    expect(core.match(/```html/gu)).toHaveLength(2);
+    // Every section stands alone: it names the core, never another section.
+    const sections = visuals.slice(core.length).split("<!-- reference:").slice(1);
+    for (const section of sections) {
+      expect(section).toContain("```html");
+      for (const [, other] of markers) if (!section.includes(`## ${other}\n`)) expect(section).not.toMatch(new RegExp(`(?:see|read) (?:the )?${other} section`, "iu"));
+    }
     const manifest = JSON.parse(await readFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "utf8"));
     expect(manifest.schema).toBe("mono-agent.managed-project-skills.v2");
     expect(manifest.skills["mono-agent-visuals"].files["SKILL.md"]).toBe(createHash("sha256").update(visuals).digest("hex"));
@@ -220,7 +238,7 @@ describe("managed project skills", () => {
     await expect(updateManagedProjectSkills(dir)).rejects.toThrow(/operator-modified/u);
   });
 
-  it.each(["2.3.0", "2.4.0"])("rewrites only the changed visuals guide from the %s bundle", async (version) => {
+  it.each(["2.3.0", "2.4.0", "2.5.0"])("rewrites only the changed visuals guide from the %s bundle", async (version) => {
     const dir = await scaffold();
     const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
     const manifest = await v1Ledger(dir, version);
