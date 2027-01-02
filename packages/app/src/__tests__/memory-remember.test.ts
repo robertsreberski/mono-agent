@@ -150,7 +150,7 @@ describe("Remember tool", () => {
     expect(listed.tools[0]?.inputSchema.properties).toHaveProperty("text");
     expect(JSON.stringify(listed.tools[0]?.inputSchema)).toBe(JSON.stringify({
       type: "object", properties: { text: { type: "string", minLength: 1,
-        description: "One self-contained fact to store. Stored as a single line: surrounding and internal whitespace is normalized, so write it as one sentence." } },
+        description: "One self-contained fact to store, at most 500 characters. Stored as a single line: surrounding and internal whitespace is normalized, so write it as one sentence." } },
       required: ["text"], $schema: "http://json-schema.org/draft-07/schema#",
     }));
     expect(listed.tools[0]?.description).toBe("Durably save one specific fact to long-term memory so it survives this conversation. "
