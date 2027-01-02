@@ -1,0 +1,50 @@
+<article class="doc">
+  <p class="kicker">Release 0.44 review</p>
+  <h1>Search got twice as slow in 0.44 because ranking now runs before the cache</h1>
+  <p class="lead">Every query now pays for ranking, even the ones the cache could have answered. Moving ranking back behind the cache should bring p95 close to where it was.</p>
+  <div class="grid" style="--min:96px">
+    <div class="stat"><small>p95 on /search</small><b>462 ms</b><span class="bad">▲ 103% vs 0.43</span></div>
+    <div class="stat"><small>Cache hit rate</small><b>12%</b><span class="bad">▼ from 71%</span></div>
+    <div class="stat"><small>Errors</small><b>0.4%</b><span>no change</span></div>
+  </div>
+
+  <section>
+    <h2>One step moved: ranking now comes before the cache lookup</h2>
+    <h4>0.43: the cache answers most queries before ranking</h4>
+    <ol class="flow">
+      <li><b>Query</b><small>parse, 4 ms</small></li>
+      <li><b>Cache</b><small>71% answered here</small></li>
+      <li><b>Rank v1</b><small>misses only</small></li>
+      <li><b>Results</b></li>
+    </ol>
+    <h4>0.44: ranking runs on every query, so the cache sees ranked keys it has never stored</h4>
+    <ol class="flow">
+      <li><b>Query</b><small>parse, 4 ms</small></li>
+      <li class="hot"><b>Rank v2</b><small>every query, 270 ms</small></li>
+      <li><b>Cache</b><small>12% answered here</small></li>
+      <li><b>Results</b></li>
+    </ol>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Ranking is now most of a slow request</h2>
+      <p>In a typical 462 ms request, ranking takes <b>270 ms</b>. The index lookup and everything else take what they took in 0.43.</p>
+    </div>
+    <figure>
+      <figcaption>Where the time goes in one 462 ms request</figcaption>
+      <div class="parts" role="img" aria-label="Of 462 ms: ranking 270, index lookup 110, other 82">
+        <i class="accent" style="--v:270"><b>Ranking</b> 270</i>
+        <i class="dim" style="--v:110">Index 110</i>
+        <i class="dim" style="--v:82">Other 82</i>
+      </div>
+      <small>Milliseconds, median of the slowest 5% of requests.</small>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Caching ranked results keeps the better ranking and the old speed</h2>
+    <p class="callout"><b>What it means</b>Cache ranked results, keyed by query and ranking version. In a load test this brought p95 back to 241 ms and kept the 4% gain in clicks that Rank v2 brought.</p>
+  </section>
+  <p class="source">Source: fictional load test, 7 days of production traffic replayed against 0.43, 0.44 and the proposed fix.</p>
+</article>

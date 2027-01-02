@@ -2249,9 +2249,16 @@ Copy and PDF export read references by title
 ([`reply-reference-text.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-reference-text.ts)).
 A placed `.html` file runs as a live page in a frame with
 `sandbox="allow-scripts"`. Only the `/visual` routes serve it as a page, with a
-no-network policy and a preamble of the console's colours, the optional kit and
-a small host script
-([`reply-visual-kit.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-visual-kit.ts));
+no-network policy and a preamble of the console's colours, a space and type
+scale, the optional kit and a small host script
+([`reply-visual-kit.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-visual-kit.ts)).
+The kit is a small design system for fragments: data parts, long-form type,
+parts that explain structure, slides, and `.tabs`, `.stepper` and `.quiz`,
+whose behaviour ships with the host script, runs only in a fragment and only
+on their exact markup, and leaves everything stacked in the PDF export's
+paper frame. The visual browser suite draws its gallery fixtures and every
+HTML example of the `mono-agent-visuals` guide
+(`webapp/src/components/reply-visual-kit.browser-cases.tsx`);
 `/content` keeps serving it as a download. A PDF, placed, gathered below the
 answer or uploaded, is drawn by pdf.js in the console from bytes it fetches
 (the service keeps a durable copy of an agent's PDF); pdf.js and its data are

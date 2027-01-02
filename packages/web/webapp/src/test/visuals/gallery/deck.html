@@ -1,0 +1,55 @@
+<div class="deck">
+  <section class="title">
+    <p class="kicker">Search team review, release 0.45</p>
+    <h2>Cache ranked results to win back the speed we lost in 0.44</h2>
+    <p class="lead">Four days of work brings p95 from 462 ms to about 240 ms and keeps the better ranking.</p>
+  </section>
+
+  <section>
+    <h2>Search p95 doubled in 0.44, and only on /search</h2>
+    <div class="grid" style="--min:96px">
+      <div class="stat"><small>p95 on /search</small><b>462 ms</b><span class="bad">▲ 103%</span></div>
+      <div class="stat"><small>Budget</small><b>300 ms</b><span>unchanged</span></div>
+      <div class="stat"><small>Errors</small><b>0.4%</b><span>no change</span></div>
+    </div>
+    <ul class="bars" style="--max:500" aria-label="p95 latency by endpoint in release 0.44, in milliseconds">
+      <li style="--v:462"><span>/search</span><b>462 ms</b></li>
+      <li class="dim" style="--v:131"><span>/suggest</span><b>131 ms</b></li>
+      <li class="dim" style="--v:118"><span>/browse</span><b>118 ms</b></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Ranking now runs before the cache, so every query pays for it</h2>
+    <ol class="flow">
+      <li><b>Query</b></li>
+      <li class="hot"><b>Rank v2</b><small>270 ms, every query</small></li>
+      <li><b>Cache</b><small>hit rate 71% → 12%</small></li>
+      <li><b>Results</b></li>
+    </ol>
+    <p>The cache key now includes the ranked order, which Rank v2 changes on nearly every query.</p>
+  </section>
+
+  <section>
+    <h2>Caching ranked results is the only option that keeps both gains</h2>
+    <div class="compare">
+      <div>
+        <h3>Revert to Rank v1</h3>
+        <ul class="check"><li class="good">1 day</li><li class="good">p95 back to 228 ms</li><li class="bad">Loses the 4% gain in clicks</li></ul>
+      </div>
+      <div class="hot">
+        <h3>Cache ranked results <span class="tag accent">Pick</span></h3>
+        <ul class="check"><li class="good">p95 about 240 ms</li><li class="good">Keeps the 4% gain</li><li class="warn">4 days</li></ul>
+      </div>
+      <div>
+        <h3>Make ranking faster</h3>
+        <ul class="check"><li class="good">Keeps the 4% gain</li><li class="bad">3 weeks, result unsure</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="big">
+    <h2>Ship the cache fix in 0.45 and keep Rank v2</h2>
+    <p class="lead">Decision needed today so the fix makes Thursday's release.</p>
+  </section>
+</div>

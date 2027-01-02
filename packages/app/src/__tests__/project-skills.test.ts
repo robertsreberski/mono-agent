@@ -3,26 +3,37 @@ import { access, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { initMonoAgentFolder } from "../setup/init.js";
 import {
   activeProjectSkillSelections,
   assertManagedProjectSkillInitSafe,
+  BUNDLED_PROJECT_SKILLS,
   checkManagedProjectSkills,
   PROJECT_SKILL_MANIFEST_PATH,
   PROJECT_SKILL_VERSION,
   updateManagedProjectSkills,
 } from "../skills/project-skills.js";
 import { defaultAnswers } from "../setup/wizard/answers.js";
+import * as projectSkills from "../skills/project-skills.js";
 
 const dirs: string[] = [];
 const RETIRED = "mono-agent-configure";
 const LEGACY_BODY = "# Legacy managed configure skill\n";
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
+
+const VISUALS = "mono-agent-visuals";
+const VISUAL_REFERENCES = ["data-visual", "deck", "infographic", "interactive-guide", "lesson"].map((name) => `references/${name}.md`);
+// Bundles up to 2.5.0 shipped the visuals guide as one file: the same skills, visuals without references.
+// Updated and checked paths are canonical (a temporary folder may sit behind a symlink): compare below `skills/`.
+const inSkills = (file: string) => file.slice(file.lastIndexOf("/skills/") + "/skills/".length);
+const inVisuals = (file: string) => inSkills(file).slice(VISUALS.length + 1);
+const singleFile = { bundle: { ...BUNDLED_PROJECT_SKILLS, [VISUALS]: { "SKILL.md": BUNDLED_PROJECT_SKILLS[VISUALS]["SKILL.md"] } } };
 
 async function scaffold(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "mono-agent-project-skills-"));
@@ -35,6 +46,8 @@ async function scaffold(): Promise<string> {
 }
 
 async function v1Ledger(dir: string, version: string) {
+  // A v1 ledger belongs to a bundle that never carried reference files.
+  await rm(join(dir, "skills", VISUALS, "references"), { recursive: true, force: true });
   const skills: Record<string, { sha256: string }> = {};
   for (const name of ["mono-agent-memory", "mono-agent-browser", "mono-agent-visuals"]) {
     const bytes = await readFile(join(dir, "skills", name, "SKILL.md"));
@@ -77,7 +90,7 @@ describe("managed project skills", () => {
       selectedSkills: ["mono-agent-memory"],
       skillDisclosure: "index",
     });
-    expect(PROJECT_SKILL_VERSION).toBe("2.5.0");
+    expect(PROJECT_SKILL_VERSION).toBe("2.6.0");
     expect(await readFile(join(dir, "skills", "mono-agent-visuals", "SKILL.md"), "utf8")).toContain("Use 100% width: no `max-width`, centring or side padding");
     expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
     await expect(access(join(dir, "skills", RETIRED, "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -89,6 +102,9 @@ describe("managed project skills", () => {
     expect(browser).toMatch(/BrowserStatus.*tab_new.*tabs.*tab_select/u);
     expect(browser).toContain("BrowserHandoff");
     expect(browser).toContain("Never switch modes");
+    // The visuals guide's split leaves the other two skills byte for byte as bundle 2.5.0 shipped them.
+    expect(createHash("sha256").update(memory).digest("hex")).toBe("b7dfe73d1d0dd99f0494fabe349a2b618635f050386910d602e9f2c70194e8d6");
+    expect(createHash("sha256").update(browser).digest("hex")).toBe("a5edf62b79dc9de7e59b425d2d64886617945f2799e5fa28b0a56896ebc17d34");
     const visuals = await readFile(join(dir, "skills", "mono-agent-visuals", "SKILL.md"), "utf8");
     expect(visuals).toContain("name: mono-agent-visuals");
     expect(visuals).toContain('class="grid"');
@@ -99,13 +115,38 @@ describe("managed project skills", () => {
     expect(visuals).toContain("Use `flowchart TD` so flows read top-down");
     expect(visuals).toContain("Sound starts after a tap");
     expect(visuals).toContain('navigator.wakeLock.request("screen")');
+    // A core that writes a data visual on its own, and one reference file per kind of visual, named in its form table.
+    expect((await readdir(join(dir, "skills", VISUALS, "references"))).sort()).toEqual(VISUAL_REFERENCES.map((path) => path.slice("references/".length)));
+    expect(visuals.split("\n").length).toBeLessThanOrEqual(200);
+    for (const heading of ["## 1. Choose the form", "## 2. Plan in three lines", "## 3. Rules for every page", "## 4. The kit", "## 5. Data examples", "## 6. Publishing", "## 7. Check before you send"]) {
+      expect(visuals).toContain(heading);
+    }
+    expect(visuals.match(/```html/gu)).toHaveLength(2);
+    expect(visuals).toContain("`skills/mono-agent-visuals/references/<name>.md`");
+    expect(visuals).toContain("If it cannot be read, carry on with this core alone.");
+    const titles = { "data-visual": "Data visual", infographic: "Infographic", deck: "Deck", lesson: "Lesson", "interactive-guide": "Interactive guide" };
+    for (const [slug, title] of Object.entries(titles)) {
+      expect(visuals).toMatch(new RegExp(`\\| ${title} \\| [^|]+ \\| \`references/${slug}\\.md\` \\|`, "u"));
+      const reference = await readFile(join(dir, "skills", VISUALS, "references", `${slug}.md`), "utf8");
+      // A complete file: its own title, no front matter, an example, and no pointer to another reference.
+      expect(reference.startsWith(`# ${title}\n\n`)).toBe(true);
+      expect(reference).toContain("```html");
+      expect(reference).toContain("SKILL.md");
+      expect(reference).not.toMatch(/references\//u);
+      expect(reference).toBe(BUNDLED_PROJECT_SKILLS[VISUALS][`references/${slug}.md` as "SKILL.md"]);
+    }
     const manifest = JSON.parse(await readFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "utf8"));
     expect(manifest.schema).toBe("mono-agent.managed-project-skills.v2");
     expect(manifest.skills["mono-agent-visuals"].files["SKILL.md"]).toBe(createHash("sha256").update(visuals).digest("hex"));
+    expect(Object.keys(manifest.skills[VISUALS].files).sort()).toEqual(["SKILL.md", ...VISUAL_REFERENCES]);
   });
 
   it("checks a clean v1 installation read-only and migrates just the ledger once", async () => {
     const dir = await scaffold();
+    // A bundle whose skills are all single files, as every bundle a v1 ledger records was.
+    const { managedProjectSkillFiles, assertManagedProjectSkillInitSafe: initSafe } = projectSkills;
+    vi.spyOn(projectSkills, "managedProjectSkillFiles").mockImplementation(() => managedProjectSkillFiles(singleFile));
+    vi.spyOn(projectSkills, "assertManagedProjectSkillInitSafe").mockImplementation((root) => initSafe(root, singleFile));
     const path = join(dir, PROJECT_SKILL_MANIFEST_PATH);
     const ledger = await v1Ledger(dir, "2.5.0");
     const original = JSON.stringify(ledger);
@@ -117,16 +158,16 @@ describe("managed project skills", () => {
     }));
     const before = await cores();
     const prior = await stat(path, { bigint: true });
-    expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
+    expect((await checkManagedProjectSkills(dir, singleFile)).ok).toBe(true);
     await initMonoAgentFolder({ dir });
     expect(await stat(path, { bigint: true })).toMatchObject({ ino: prior.ino, mtimeNs: prior.mtimeNs });
-    const update = await updateManagedProjectSkills(dir);
+    const update = await updateManagedProjectSkills(dir, singleFile);
     expect(update).toMatchObject({ ok: true, updated: [], removed: [] });
     expect(await readdir(update.backupDir!)).toEqual([".mono-agent-managed.json"]);
     expect(await readFile(join(update.backupDir!, ".mono-agent-managed.json"), "utf8")).toBe(original);
     expect(JSON.parse(await readFile(path, "utf8")).schema).toBe("mono-agent.managed-project-skills.v2");
     const migrated = await stat(path, { bigint: true });
-    expect((await updateManagedProjectSkills(dir)).backupDir).toBeUndefined();
+    expect((await updateManagedProjectSkills(dir, singleFile)).backupDir).toBeUndefined();
     expect(await stat(path, { bigint: true })).toMatchObject({ ino: migrated.ino, mtimeNs: migrated.mtimeNs });
     expect(await cores()).toEqual(before);
   });
@@ -162,7 +203,8 @@ describe("managed project skills", () => {
       const before = await metadata();
       const result = await updateManagedProjectSkills(dir);
       expect(result.ok).toBe(true);
-      expect(result.updated).toHaveLength(3 - current.length);
+      // Every older bundle also lacks the visuals guide's five reference files.
+      expect(result.updated).toHaveLength(3 - current.length + VISUAL_REFERENCES.length);
       expect(result.removed).toEqual([expect.stringContaining(`${RETIRED}/SKILL.md`)]);
       expect(await metadata()).toEqual(before);
     },
@@ -195,9 +237,8 @@ describe("managed project skills", () => {
     await expect(initMonoAgentFolder({ dir })).rejects.toThrow(/install-skill --project --update/u);
     await expect(access(browser)).rejects.toMatchObject({ code: "ENOENT" });
     const result = await updateManagedProjectSkills(dir);
-    expect(result.updated).toEqual([
-      expect.stringMatching(/mono-agent-browser[\\/]SKILL.md$/u),
-      expect.stringMatching(/mono-agent-visuals[\\/]SKILL.md$/u),
+    expect(result.updated.map(inSkills).sort()).toEqual([
+      "mono-agent-browser/SKILL.md", `${VISUALS}/SKILL.md`, ...VISUAL_REFERENCES.map((path) => `${VISUALS}/${path}`),
     ]);
     expect(result.manifestVersion).toBe(PROJECT_SKILL_VERSION);
     expect(await stat(memory)).toMatchObject({ ino: original.ino, mtimeMs: original.mtimeMs });
@@ -212,7 +253,7 @@ describe("managed project skills", () => {
     expect((await checkManagedProjectSkills(dir)).statuses.map(item => item.status)).toEqual(["ready", "ready", "missing"]);
     const result = await updateManagedProjectSkills(dir);
     expect(result.ok).toBe(true);
-    expect(result.updated).toEqual([expect.stringMatching(/mono-agent-visuals[\\/]SKILL.md$/u)]);
+    expect(result.updated.map(inVisuals).sort()).toEqual(["SKILL.md", ...VISUAL_REFERENCES]);
     expect(await stat(browserFile)).toMatchObject({ ino: original.ino, mtimeMs: original.mtimeMs });
     await writeFile(join(visuals, "SKILL.md"), "Custom instructions");
     const drift = await checkManagedProjectSkills(dir);
@@ -220,22 +261,43 @@ describe("managed project skills", () => {
     await expect(updateManagedProjectSkills(dir)).rejects.toThrow(/operator-modified/u);
   });
 
-  it.each(["2.3.0", "2.4.0"])("rewrites only the changed visuals guide from the %s bundle", async (version) => {
+  it.each([
+    ["2.3.0", "v1"], ["2.4.0", "v1"], ["2.5.0", "v1"], ["2.5.0", "v2"],
+  ] as const)("brings the single-file visuals guide of bundle %s (%s ledger) up to the core and its five references", async (version, schema) => {
     const dir = await scaffold();
     const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
-    const manifest = await v1Ledger(dir, version);
-    const visualsFile = join(dir, "skills", "mono-agent-visuals", "SKILL.md");
+    const v1 = await v1Ledger(dir, version);
+    const visualsFile = join(dir, "skills", VISUALS, "SKILL.md");
     const older = (await readFile(visualsFile, "utf8")).replace(/version: [\d.]+/u, `version: ${version}`).replace(/ Sound starts after a tap.*$/mu, "");
     await writeFile(visualsFile, older);
-    manifest.skills["mono-agent-visuals"]!.sha256 = createHash("sha256").update(older).digest("hex");
-    await writeFile(ledger, JSON.stringify(manifest));
-    const browserFile = join(dir, "skills", "mono-agent-browser", "SKILL.md");
-    const original = await stat(browserFile);
-    expect((await checkManagedProjectSkills(dir)).statuses.map(item => item.status)).toEqual(["ready", "ready", "stale"]);
+    v1.skills[VISUALS]!.sha256 = createHash("sha256").update(older).digest("hex");
+    await writeFile(ledger, JSON.stringify(schema === "v1" ? v1 : {
+      schema: "mono-agent.managed-project-skills.v2",
+      version,
+      skills: Object.fromEntries(Object.entries(v1.skills).map(([name, entry]) => [name, { files: { "SKILL.md": entry.sha256 } }])),
+    }));
+    const unchanged = async () => Promise.all(["mono-agent-memory", "mono-agent-browser"].map(async (name) => {
+      const file = join(dir, "skills", name, "SKILL.md");
+      const { ino, mtimeNs } = await stat(file, { bigint: true });
+      return { ino, mtimeNs, bytes: await readFile(file, "utf8") };
+    }));
+    const before = await unchanged();
+    const check = await checkManagedProjectSkills(dir);
+    expect(check.ok).toBe(false);
+    const [memory, browser, visuals] = check.statuses;
+    expect([memory!.status, browser!.status]).toEqual(["ready", "ready"]);
+    // The core is stale and each reference is named as missing.
+    const drift = visuals!.files.filter((file) => file.status !== "ready").map((file) => [inVisuals(file.path), file.status]);
+    expect(drift.sort()).toEqual([["SKILL.md", "stale"], ...VISUAL_REFERENCES.map((path) => [path, "missing"])]);
+    expect(projectSkills.projectSkillDriftDetails(visuals!).join("\n")).toContain("references/interactive-guide.md: missing");
     const result = await updateManagedProjectSkills(dir);
-    expect(result.updated).toEqual([expect.stringMatching(/mono-agent-visuals[\\/]SKILL.md$/u)]);
-    expect(await stat(browserFile)).toMatchObject({ ino: original.ino, mtimeMs: original.mtimeMs });
+    expect(result.updated.map(inVisuals).sort()).toEqual(["SKILL.md", ...VISUAL_REFERENCES]);
+    expect(await unchanged()).toEqual(before);
     expect(await readFile(visualsFile, "utf8")).toContain("Sound starts after a tap");
+    for (const path of VISUAL_REFERENCES) {
+      expect(await readFile(join(dir, "skills", VISUALS, path), "utf8")).toBe(BUNDLED_PROJECT_SKILLS[VISUALS][path as "SKILL.md"]);
+    }
+    expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
   });
 
   it("rolls back the newly added skills if the old manifest cannot be replaced", async () => {
@@ -302,8 +364,8 @@ describe("managed project skills", () => {
     const path = await installLegacy(dir);
     const result = await updateManagedProjectSkills(dir);
     expect(result.ok).toBe(true);
-    expect(result.updated).toHaveLength(3);
-    expect(result.updated[0]).toMatch(/\/skills\/mono-agent-memory\/SKILL\.md$/u);
+    expect(result.updated).toHaveLength(3 + VISUAL_REFERENCES.length);
+    expect(result.updated).toContainEqual(expect.stringMatching(/\/skills\/mono-agent-memory\/SKILL\.md$/u));
     expect(result.removed).toHaveLength(1);
     expect(result.removed[0]).toMatch(/\/skills\/mono-agent-configure\/SKILL\.md$/u);
     expect(result.backupDir).toBeDefined();

@@ -90,7 +90,24 @@ receive the console's colours and base defaults. Sound that a page
 starts in a tap also plays on an iPhone in silent mode, and a page may keep the
 screen on with `navigator.wakeLock.request("screen")`. The on-demand
 [`mono-agent-visuals` skill](/context/skills/#skills-generated-with-every-agent)
-has examples you can copy.
+holds the design system and examples you can copy.
+
+The kit is meant for explaining as well as charting. Besides headline figures,
+bars, line charts and timelines it has long-form type for a page of text
+(`.doc`), callouts, a big number, numbered steps, a flow, a tree, layers, a 2×2
+matrix, options side by side, pros and cons, key facts, part-of-a-whole bars,
+sparklines and slides (`.deck`). Tabs, a one-at-a-time stepper and a quiz
+question work without any script from the agent, by pointer and keyboard;
+without script, and in a PDF export, every panel and step shows in order. All
+of it follows the console's theme in light and dark. Every fragment gets the
+kit's base: the font, the spacing between blocks on `body`, tables, buttons
+and the other controls. Only the long-form defaults for `blockquote`, `code`,
+`pre` and `kbd`, `hr`, lists and captioned figures are limited to `.doc`, so
+outside a `.doc` page those elements keep the browser's look. `data-kit="off"`
+on a tab set, stepper or quiz leaves it to the page's own script. The guide's
+core covers every page; one reference file each shows how to build a data
+visual, an infographic, a slide deck, a lesson and an interactive guide from
+these parts.
 
 When the file is published, paths resolve relative to the HTML file that uses
 them, including inside nested pages. The publisher embeds local `src` on `img`,

@@ -6,6 +6,29 @@
   in `install-skill --project --check` and `validate`. Explicit `--update`
   migrates the ledger without rewriting unchanged files; use a v2-capable CLI
   for subsequent updates.
+- Give HTML visuals in the web console a small design system. Every visual gets
+  a space and type scale as CSS variables. Fragments also get long-form type in
+  `.doc`, parts that explain (callouts, a big number, steps, a flow, a tree,
+  layers, a 2×2 matrix, options side by side, pros and cons, key facts),
+  part-of-a-whole bars, sparklines, unit charts, emphasis with `.hot` and
+  `.deck` slides, all following the theme in light and dark. `.tabs`,
+  `.stepper` and `.quiz` work without any script from the agent, by pointer and
+  keyboard; without script and in the PDF export every panel, step and answer
+  shows in order; `data-kit="off"` opts a widget out. Every fragment gets the
+  kit's base (font, spacing between blocks on `body`, tables, buttons and other
+  controls); only the long-form defaults for `blockquote`, `code`/`pre`/`kbd`,
+  `hr`, lists and captioned figures are limited to `.doc`. Whole documents are
+  otherwise unchanged.
+- Fix an HTML visual's frame no longer following the page's height after the
+  page adds a form with a control named `querySelectorAll`.
+- Rewrite the `mono-agent-visuals` guide (bundle `2.6.0`, only this guide
+  changes) as a core `SKILL.md` for choosing the form, planning, page rules,
+  the kit and a check before sending, plus five reference files read on
+  demand: `references/data-visual.md`, `infographic.md`, `deck.md`,
+  `lesson.md` and `interactive-guide.md`. Run
+  `mono-agent install-skill --project --update` to add them to an existing
+  agent. Web answers now name those kinds of visual and ask for the guide
+  before an `.html` page.
 - Stop "Conversation unavailable" from replacing a conversation in the web
   console while its messages load, earlier ones are added, or a scheduled
   conversation refreshes.

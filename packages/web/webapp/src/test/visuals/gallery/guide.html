@@ -1,0 +1,60 @@
+<article class="doc">
+  <p class="kicker">Try it</p>
+  <h1>Search meets its 200 ms target once about half of all queries hit the cache</h1>
+  <p class="lead">Today's 12% hit rate gives an average of 338 ms. Move the hit rate and watch the average request time.</p>
+
+  <section>
+    <label for="rate">Cache hit rate <output id="rate-out" for="rate">12%</output></label>
+    <input id="rate" type="range" min="0" max="100" step="1" value="12">
+    <ul class="bars" id="times" style="--max:400" aria-live="polite">
+      <li id="now" class="bad" style="--v:338"><span>Average now</span><b>338 ms</b></li>
+      <li class="dim" style="--v:200"><span>Target</span><b>200 ms</b></li>
+    </ul>
+    <p class="callout" id="hint"><b>Try this</b><span id="hint-text">Drag to 71%, the hit rate 0.43 had, and see the average fall under the target.</span></p>
+    <button type="button" id="reset">Reset to 12%</button>
+  </section>
+
+  <section>
+    <h2>Now change what a miss costs</h2>
+    <div class="seg" role="group" aria-label="Ranking step on a miss">
+      <button type="button" aria-pressed="true" data-miss="380">Rank v2, 380 ms</button>
+      <button type="button" aria-pressed="false" data-miss="210">Rank v1, 210 ms</button>
+    </div>
+    <p>With the faster Rank v1, even a low hit rate stays near the target, which is why 0.43 never needed the cache to work hard.</p>
+  </section>
+
+  <section>
+    <h2>How the estimate works</h2>
+    <p>Average = hit rate × 30 ms + (1 − hit rate) × miss cost. It ignores queueing, so treat it as a lower bound.</p>
+  </section>
+  <p class="callout good"><b>Takeaway</b><span id="takeaway-text">Keep the cache in front of ranking. With Rank v2, any change that pushes the hit rate below about 50% breaks the target.</span></p>
+</article>
+<script>
+  const rate = document.getElementById("rate"), out = document.getElementById("rate-out");
+  const now = document.getElementById("now"), seg = document.querySelectorAll("[data-miss]");
+  const hint = document.getElementById("hint-text"), takeaway = document.getElementById("takeaway-text");
+  // What each miss cost means for the target: the words follow the selected one.
+  const words = {
+    380: ["Drag to 71%, the hit rate 0.43 had, and see the average fall under the target.",
+      "Keep the cache in front of ranking. With Rank v2, any change that pushes the hit rate below about 50% breaks the target."],
+    210: ["With Rank v1 the average is under the target even at today's 12%. Drag below 6% to see where it breaks.",
+      "With Rank v1, any hit rate above about 6% meets the target; Rank v2 needs about 50%. Keep the cache in front of ranking while v2 ships."],
+  };
+  let miss = 380;
+  function draw() {
+    const h = rate.value / 100, avg = Math.round(h * 30 + (1 - h) * miss);
+    out.textContent = rate.value + "%";
+    now.style.setProperty("--v", avg);
+    now.className = avg > 200 ? "bad" : "good";
+    now.querySelector("b").textContent = avg + " ms";
+    [hint.textContent, takeaway.textContent] = words[miss];
+  }
+  rate.addEventListener("input", draw);
+  document.getElementById("reset").addEventListener("click", () => { rate.value = 12; draw(); });
+  for (const button of seg) button.addEventListener("click", () => {
+    miss = Number(button.dataset.miss);
+    for (const other of seg) other.setAttribute("aria-pressed", String(other === button));
+    draw();
+  });
+  draw();
+</script>

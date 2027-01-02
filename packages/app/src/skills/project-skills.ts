@@ -34,7 +34,7 @@ import {
 } from "./project-skill-inventory.js";
 
 export { PROJECT_SKILL_MANIFEST_PATH };
-export const PROJECT_SKILL_VERSION = "2.5.0";
+export const PROJECT_SKILL_VERSION = "2.6.0";
 // A bundle addition must not rewrite unchanged skills.
 const MEMORY_SKILL_VERSION = "2.0.0";
 const BROWSER_SKILL_VERSION = "2.2.0";
@@ -81,17 +81,108 @@ If Browser is absent, explain its availability. Never simulate browsing or work 
 
 const VISUALS_SKILL = `---
 name: mono-agent-visuals
-description: Make clear charts, diagrams, and interactive HTML visuals for web console replies.
+description: Design system, kit and examples for charts, infographics, slide decks, lessons and interactive guides in web console replies.
 version: ${PROJECT_SKILL_VERSION}
 ---
 
 # Visuals in web replies
 
-1. **Pick the smallest form.** Use a sentence for one result, a table for exact comparisons, Mermaid for flows, an image or SVG for something already drawn, and HTML for custom layout or interaction. Put \`![Search latency](tmp/latency.html)\` on its own line for a full-width visual. Hand over PDFs, spreadsheets and other files the same way: \`![Report](tmp/report.pdf)\`. An ordinary link to a local file sends nothing. Put web links in your reply text, not in the page.
-2. **Publish one page.** Save it under the workspace. Nothing loads from the network. The host resolves paths relative to their page: \`img\`, \`source\`, \`audio\`, and \`video\` sources and video posters become data URLs; scripts and stylesheet links are inlined; a local HTML iframe becomes a nested page. CSS \`url()\` and \`@import\`, JS imports and fetches, and \`srcset\` aren't followed. Inline those dependencies yourself.
-   Don't put a non-async module script before a classic \`defer\` script; embedding changes their run order.
-3. **Start with a fragment.** Save either example as an \`.html\` file to use the kit. A full document gets console colours and base defaults, not the kit. Write your own CSS there; in a fragment it overrides the kit.
-4. **Use kit classes.** \`.grid\`, \`.stat\` and \`.card\` lay out stats; \`.tag.accent\` marks a recommendation. Use \`.bars\` with \`--max\` and \`--v\`, or \`.chart\` with \`.x\`, \`.y\`, \`.pin\` and optional \`.legend\`. Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual. Set \`--h\` for chart height. Try \`.timeline\` for events and \`.scroll-x\` for wide tables. Tones are \`.good\`, \`.warn\`, \`.bad\` and \`.s1\`–\`.s6\`. Tokens include \`--text\`, \`--text-soft\`, \`--text-muted\`, \`--surface\`, \`--surface-subtle\`, \`--line\`, \`--accent\`, \`--success\`, \`--warning\`, \`--danger\`, \`--viz-1\`–\`--viz-6\`, \`--font-sans\` and \`--font-mono\`.
+This core applies to every page and is enough for a data visual. For an infographic, a deck, a lesson or an interactive guide, also read the one reference file that the table in step 1 names.
+
+## 1. Choose the form
+
+Pick the smallest form that shows the point: a sentence for one result, a table for exact comparisons, Mermaid for a flow, an image or SVG for something already drawn, and an HTML page for custom layout or interaction. For an HTML page, choose by what the reader wants:
+
+| The reader wants to… | Make | Order of the page | Read |
+|---|---|---|---|
+| see a result | Data visual | headline figures → one chart → note | \`references/data-visual.md\` |
+| take in a finding at a glance | Infographic | finding → context → annotated evidence → what it means → source | \`references/infographic.md\` |
+| follow an argument or a decision | Deck | answer → why it matters → one claim with its evidence per slide → recommendation | \`references/deck.md\` |
+| learn a topic | Lesson | goal → a concrete case → terms → the model → worked example → check → recap | \`references/lesson.md\` |
+| try it or do it | Interactive guide | question → a meaningful default → one guided change → free exploration → takeaway | \`references/interactive-guide.md\` |
+
+Each reference is a file inside this skill's folder, whose path you were given when the skill was loaded; in the standard layout it is \`skills/mono-agent-visuals/references/<name>.md\` in the agent folder. Read it with your ordinary file-reading tool before writing that kind of page. If it cannot be read, carry on with this core alone.
+
+Then pick each part by what it must show:
+
+- **Numbers:** one number → \`.stat\` or \`.pull\`; comparison → sorted \`.bars\`; change over time → \`.chart\`; part of a whole → \`.parts\`; a count out of a small total → \`.units\`; exact values → a table.
+- **Structure:** process → \`.flow\` (Mermaid if it branches); procedure → \`.steps\`; dated events → \`.timeline\`; hierarchy → \`.tree\`; layers of a system → \`.layers\`; two dimensions → \`.matrix\`.
+- **Choices and words:** options → \`.compare\`; pros and cons → \`.check\`; terms → \`.kv\`; a takeaway or caveat → \`.callout\`.
+- **Too much for one view:** a sequence → \`.stepper\`; parallel cases → \`.tabs\`; detail only some readers want → \`details\`.
+
+## 2. Plan in three lines before writing HTML
+
+1. The takeaway, in one sentence the reader could repeat.
+2. The headings, written as sentences. Read alone, in order, they tell the story.
+3. The one thing the eye should land on first, and the part that shows it.
+
+For example: the takeaway "Search got twice as slow because ranking now runs before the cache"; the headings "Ranking moved in front of the cache lookup" and "Ranking is now most of a slow request"; first in view, the one highlighted step of a \`.flow\`.
+
+## 3. Rules for every page
+
+1. **Answer first, then its parts.** The title and the \`.lead\` state the takeaway. Each section after them explains one part of it, in the order the reader needs. Background comes last.
+2. **Build from the kit.** Make every part of the page from the kit's classes below. Write CSS only for something the kit does not have, and then with the tokens: no class system of your own, no hex values, no restyled kit parts.
+3. **One idea per section or slide.** One heading, one point, and one figure or a few sentences. Show at most about five things side by side.
+4. **Headings assert.** Write "Ranking now runs before the cache", not "Architecture".
+5. **Put the explanation beside its evidence.** Label bars and lines directly and annotate the point that matters. Use a legend only when labels don't fit.
+6. **Colour means something.** Grey by default; the accent or \`.hot\` for the one thing to look at; \`.good\`, \`.warn\` and \`.bad\` for judgements; \`.s1\`–\`.s6\` for categories, at most four in one chart. A thing keeps its colour and its name across the page. Pair colour with text.
+7. **Cut what doesn't explain.** No emoji or icons as decoration, gradients, shadows, hero banners, letter-spaced capitals for labels, middle-dot meta lines ("Release 0.44 · Search · 2 min"), cards inside cards or a card around everything. A \`.kicker\` is one short line in sentence case. A card groups things that belong together.
+8. **Type and numbers.** Use the kit's sizes, sentence case and two weights. Round numbers, state units and the period, and give a number something to compare it with: the last value or a target. Use real content only: no placeholder text and no invented figures. Name the source.
+9. **Space by relationship.** Leave more space between groups than within them. The kit spaces a page's blocks and sets each \`section\` of a \`.doc\` apart; where you add space yourself, use the \`--space-*\` steps.
+10. **Fill the width, from 320 to 816px.** The console already sets the space at the sides. Use 100% width: no \`max-width\`, centring or side padding on \`html\`, \`body\` or an outer wrapper. Cards inside keep their own padding. Bars and charts stop at 640px in the answer and use the full width when the reader expands the visual. Stack rather than shrink. Three stats need \`--min: 96px\`. Use at most eight x labels, \`.scroll-x\` only around a wide table, and 44px tap targets.
+11. **Height and scrolling.** The page's frame is as tall as the page and the conversation scrolls. Let the page be as tall as its content; avoid \`100vh\`. Don't use \`position: sticky\` or \`fixed\`, scroll-triggered effects or inner vertical scrolling. Keep a page to about three phone screens at most: a sequence of more than about five items, a walk-through of several cases or reference detail goes into a \`.stepper\`, \`.tabs\` or \`details\`.
+12. **Make the first state the answer.** Add a control only where changing something teaches the reader: a what-if, a second case, a long sequence. The takeaway and its main evidence show before the reader touches anything. Start from a meaningful default, change one thing at a time, show the effect beside the control, and offer Reset. The PDF export shows the first state.
+13. **Motion only when it explains a change.** Keep it short; never depend on it. The kit animates bars and parts when their values change.
+14. **Make light and dark work.** The tokens follow the theme in both; a fixed colour does not. Leave the page background transparent.
+15. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units; give \`.parts\` and \`.units\` the same.
+16. **Sound and the screen.** Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
+
+## 4. The kit
+
+Write a fragment: an \`.html\` file that starts with its content, as the examples do, not with \`<!doctype>\`, \`<html>\`, \`<head>\` or \`<body>\`. Only a fragment gets the kit. A full document gets the console colours and base defaults, and all its CSS is yours to write. In a fragment, CSS you write overrides the kit.
+
+Tokens: \`--text\`, \`--text-soft\`, \`--text-muted\`, \`--surface\`, \`--surface-subtle\`, \`--line\`, \`--line-strong\`, \`--accent\`, \`--accent-strong\`, \`--accent-soft\`, \`--on-accent\`, \`--success\`, \`--warning\`, \`--danger\`, \`--danger-soft\`, \`--viz-1\`–\`--viz-6\`, \`--font-sans\`, \`--font-mono\`, \`--radius-sm\`, \`--radius-md\`; space \`--space-1\`…\`--space-7\` (4, 8, 12, 16, 24, 32, 48px); type \`--text-xs\`…\`--text-3xl\` (11, 12, 14, 16, 19, 24, 28–36px).
+
+Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim\` colour the part they sit on. \`.hot\` marks the one row, card, step, layer, column or event to look at.
+
+| Class | Use | Markup |
+|---|---|---|
+| \`.doc\` | long page: 16px text, readable lines, heading sizes | \`<article class="doc">\` with \`h1\`, \`section\`s and \`h2\` |
+| plain elements | \`h4\` labels a figure anywhere. Inside \`.doc\` the kit also sets \`h1\`–\`h3\`, \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists and \`figure > figcaption\`; \`h1\`–\`h3\` also inside \`.deck\`, \`.compare\`, \`.split\` and tab or step panels | write them plainly; elsewhere they keep the browser's look, so label a bare fragment with \`h4\`. Text, tables and controls always get the kit's base |
+| \`.kicker\`, \`.lead\` | line above the title; the takeaway under it | \`<p class="kicker">\`, \`<p class="lead">\` |
+| \`.callout\` | takeaway, caveat or tip; tone with \`.good\`/\`.warn\`/\`.bad\` | \`<p class="callout"><b>Title</b>Text</p>\` |
+| \`.pull\` | one big number or statement | \`<p class="pull"><b>73%</b> of queries…</p>\` |
+| \`.source\` | source and method | \`<p class="source">\` |
+| \`.split\` | explanation beside its figure, stacked on a phone | \`<div class="split"><p>…</p><figure>…</figure></div>\` |
+| \`.mark\` | numbered marker on a figure and in its text | \`<span class="mark">1</span>\`; on a \`figure\` or \`.chart\` add \`style="--x:40;--y:20"\` (percent) |
+| \`.grid\`, \`.stat\`, \`.card\` | headline figures in a row; \`.card\` frames a group that belongs together | \`<div class="grid" style="--min:96px"><div class="stat"><small>…</small><b>…</b><span>…</span></div>\` |
+| \`.tag\` | short label, \`.tag.accent\` for a pick | \`<span class="tag accent">Pick</span>\` |
+| \`.bars\` | comparison, sorted | \`<ul class="bars" style="--max:500"><li style="--v:462"><span>Label</span><b>462 ms</b></li>\` |
+| \`.chart\` | change over time; one \`polyline\` per series, a comparison series with \`class="dim dash"\`; keep x labels short: the first and last sit at the chart's edges | see the trend fragment; \`.x\`, \`.y\`, \`.pin\`, \`--h\` |
+| \`.legend\` | series names when direct labels don't fit | \`<ul class="legend"><li class="s1">…</li>\` |
+| \`.parts\` | part of a whole, one 100% bar; text is cut where its segment is too narrow, so name narrow segments in a \`.legend\` | \`<div class="parts" role="img" aria-label="…"><i class="s1" style="--v:55">Label 55%</i>…\` |
+| \`.spark\` | small trend beside a number | \`<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="…"><polyline points="…"/></svg>\` |
+| \`.units\` | "7 of 10", any count: the dots shrink to fit | \`<span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>\` |
+| \`.timeline\` | dated events | \`<ol class="timeline"><li><time>Mon</time><b>Event</b><p>Detail</p></li>\` |
+| table, \`.num\`, \`.scroll-x\` | exact values; right-align numbers | \`<div class="scroll-x"><table>…<td class="num">\` |
+| \`.steps\` | numbered procedure | \`<ol class="steps"><li><b>Title</b><p>Detail</p></li>\` |
+| \`.flow\` | linear process; a row, a column on a phone | \`<ol class="flow"><li><b>Step</b><small>note</small></li>\` |
+| \`.tree\` | hierarchy | \`<ul class="tree"><li>Root<ul><li>Child</li></ul></li></ul>\` |
+| \`.layers\` | layers of a system, top first | \`<ol class="layers"><li><b>Name</b> note</li>\` |
+| \`.matrix\` | 2×2; children top-left, top-right, bottom-left, bottom-right | \`<div class="matrix" style="--x:'Effort';--y:'Impact'">\` four children |
+| \`.compare\` | two or three options side by side; \`.hot\` on the pick | \`<div class="compare"><div><h3>Option</h3>…</div>…\` |
+| \`.check\` | pros and cons, do and don't | \`<ul class="check"><li class="good">…</li><li class="bad">…</li>\` |
+| \`.kv\` | terms or key facts | \`<dl class="kv"><dt>Term</dt><dd>Meaning</dd>\` |
+| \`.seg\` | choice buttons; your script redraws | \`<div class="seg"><button aria-pressed="true">A</button>…\` |
+| controls | \`button\`, \`select\`, \`label > output\` + range, \`details\` | \`<label for="r">Rate <output>5%</output></label><input id="r" type="range">\` |
+| \`.tabs\` | parallel views of one thing; no script needed; \`aria-label\` names the set | \`<div class="tabs"><section data-tab="Monthly">…</section>…</div>\` |
+| \`.stepper\` | one section at a time with Back and Next; no script | \`<div class="stepper"><section>…</section>…</div>\` |
+| \`.quiz\` | one question that checks understanding; no script | \`<div class="quiz"><p>Q</p><button>A</button><button data-right>B</button><p class="why">Why</p></div>\` |
+| \`.deck\` | slides; \`section.title\`, \`section.big\`; \`class="deck stepper"\` for one at a time | \`<div class="deck"><section><h2>Claim</h2>…</section>…</div>\` |
+
+\`.tabs\`, \`.stepper\` and \`.quiz\` need exactly the markup shown: only \`section\` children, with a \`data-tab\` name for tabs. A heading right before \`.tabs\`, or its \`aria-label\`, names the tab list. A tab set or stepper is as tall as its tallest panel, so keep its panels about the same length. Without script, and in the PDF export, every panel, step and answer shows in order. Add \`data-kit="off"\` to one you script yourself and the kit leaves it alone.
+
+## 5. Data examples
 
 **Headline fragment:**
 
@@ -133,18 +224,325 @@ version: ${PROJECT_SKILL_VERSION}
 </script>
 \`\`\`
 
-5. **Fill the width, from 320 to 816px.** The console already sets the space at the sides. Use 100% width: no \`max-width\`, centring or side padding on \`html\`, \`body\` or an outer wrapper. Cards inside keep their own padding. Three stats need \`--min: 96px\`. Use at most eight x labels, direct series labels, and 44px tap targets. Let the page be as tall as its content; avoid \`100vh\`.
-6. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
-7. **Make the first state the answer.** Let taps reveal detail, not the main result. Sound starts after a tap: create or resume the \`AudioContext\` in the tap's handler. A page may keep the screen on with \`navigator.wakeLock.request("screen")\`.
-8. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units. Pair colour with text or patterns.
-9. **Give Mermaid an \`accTitle\`.** Use \`flowchart TD\` so flows read top-down; wide left-to-right flows are unreadable on a phone. Use a subgraph to highlight a node, not node styles. In top-level HTML, use \`<pre class="mermaid">…</pre>\`.
-10. **Say the takeaway in your reply.** “Search latency doubled after the release” stands alone. Don't repeat every number.
+## 6. Publishing
+
+1. **Place each file where it belongs.** Put \`![Search latency](tmp/latency.html)\` on its own line for a full-width visual. Hand over PDFs, spreadsheets and other files the same way: \`![Report](tmp/report.pdf)\`. An ordinary link to a local file sends nothing. Put web links in your reply text, not in the page.
+2. **Publish one page.** Save it under the workspace. Nothing loads from the network. The host resolves paths relative to their page: \`img\`, \`source\`, \`audio\`, and \`video\` sources and video posters become data URLs; scripts and stylesheet links are inlined; a local HTML iframe becomes a nested page. CSS \`url()\` and \`@import\`, JS imports and fetches, and \`srcset\` aren't followed. Inline those dependencies yourself. No web fonts or icon sets.
+   Don't put a non-async module script before a classic \`defer\` script; embedding changes their run order.
+3. **Give Mermaid an \`accTitle\`.** Use \`flowchart TD\` so flows read top-down; wide left-to-right flows are unreadable on a phone. Use a subgraph to highlight a node, not node styles. In top-level HTML, use \`<pre class="mermaid">…</pre>\`.
+
+## 7. Check before you send
+
+- The takeaway is readable in five seconds, and the reply text says it too: “Search latency doubled after the release” stands alone. Don't repeat every number.
+- The headings, read alone, tell the story.
+- Every part is a kit class; any CSS of your own uses the tokens.
+- One accent; nothing decorative is left.
+- Bars, lines and parts carry their own labels; every number has its unit.
+- At 320px nothing scrolls sideways; dark mode reads as well as light.
+- The first state is the answer, and every control has a visible effect.
 `;
+
+// One file per kind of visual, read on demand; each stands alone with the core.
+const VISUALS_REFERENCES = {
+  "references/data-visual.md": `# Data visual
+
+For a result the reader wants to see: a few headline figures, one chart, a note. Everything in the core (\`SKILL.md\`) applies; its two data examples are the starting point.
+
+**Page order:** headline figures → one chart → a note on what the numbers mean, the period and the source.
+
+**Rules:**
+
+1. Lead with at most four figures, each with a label and the change that matters (\`▲ 103% vs 0.43\`). Tone the change \`.good\` or \`.bad\` only when it is a judgement.
+2. Show one chart per page, under an \`h4\` or \`figcaption\` that names the measure and its unit. A second view goes in its own page, in a \`.tabs\` panel, or behind a \`.seg\` switch.
+3. Sort \`.bars\` by value and keep the one to look at in the accent; give the others \`.dim\`.
+4. Label a line at its end with a \`.pin\`, mark a budget or target with a dashed \`.dim\` line, and keep the y axis to three or four ticks. A second series goes in the same \`.chart\`: one \`polyline\` each, the comparison \`.dim\` with \`.dash\`, and a \`.pin\` at each line's end instead of a legend.
+5. Put exact values in a table with \`.num\` cells when the reader will compare them; wrap a wide table in \`.scroll-x\`.
+6. A \`.seg\` switch redraws the same chart for another scenario: set \`--v\` on the same rows and the kit animates the bars, so the change reads as a change.
+
+**Typical mistakes:** a dashboard of eight equal cards; a legend for one series; a pie where \`.parts\` or sorted bars would do; axis ticks at every value; colours that mean nothing; numbers with four significant digits; a chart with no units or period.
+
+Every part of the example is a kit class; it has no CSS of its own.
+
+**Scenario switch fragment:**
+
+\`\`\`html
+<h4>p95 by endpoint, ms</h4>
+<div class="seg" role="group" aria-label="Release">
+  <button type="button" aria-pressed="true" data-release="0">0.44</button>
+  <button type="button" aria-pressed="false" data-release="1">0.43</button>
+</div>
+<ul class="bars" id="rows" style="--max:500" aria-live="polite"></ul>
+<p class="source">p95 is the 95th percentile of request time, 7 days after each release.</p>
+<script>
+  const names = ["/search", "/suggest", "/browse"], ms = [[462, 131, 118], [228, 126, 115]];
+  const rows = document.getElementById("rows"), buttons = document.querySelectorAll("[data-release]");
+  const items = names.map((name, i) => {
+    const li = rows.appendChild(document.createElement("li"));
+    if (i > 0) li.className = "dim";
+    li.innerHTML = \`<span>\${name}</span><b></b>\`;
+    return li;
+  });
+  // Change the same rows, so the bars move from the old value to the new one.
+  const draw = (release) => {
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.release === String(release)));
+    items.forEach((li, i) => {
+      li.style.setProperty("--v", ms[release][i]);
+      li.querySelector("b").textContent = ms[release][i] + " ms";
+    });
+  };
+  for (const button of buttons) button.addEventListener("click", () => draw(Number(button.dataset.release)));
+  draw(0);
+</script>
+\`\`\`
+`,
+  "references/infographic.md": `# Infographic
+
+For one finding the reader should take in at a glance and be able to pass on. It is a single page that reads top to bottom, with the finding stated before any evidence. Start from the rules and kit in the core (\`SKILL.md\`).
+
+**Page order:** finding (title and \`.lead\`) → context (two or three \`.stat\` figures) → annotated evidence, one \`section\` per claim → what it means (\`.callout\`) → \`.source\`.
+
+**Rules:**
+
+1. Wrap the page in \`<article class="doc">\`. It sets 16px text, readable lines and the heading sizes; figures still take the full width.
+2. The title is the finding as a full sentence. A \`.kicker\` above it may name the occasion, in a few plain words.
+3. Each \`section\` makes one claim in its \`h2\` and shows the one figure that proves it: a \`.flow\` for what changed in a process, \`.parts\` for where something goes, \`.bars\` for a comparison, a \`.chart\` for a change over time.
+4. Annotate the evidence: highlight the step or bar that matters with \`.hot\` or the accent, label it directly, and use \`.split\` or a \`.mark\` to put the sentence that explains it next to it.
+5. End with what the finding means for the reader in one \`.callout\`, then the \`.source\` line with the data's origin and period.
+6. Keep it to about three sections; a longer story is a deck or a lesson.
+
+**Typical mistakes:** a hero banner with a big number and no sentence; topic headings such as "Overview" and "Details"; icons or emoji in front of every heading; a grid of identical cards; decorative colour in every figure; the key number only in a legend; no source.
+
+Every part of the example is a kit class; it has no CSS of its own.
+
+**Infographic example:**
+
+\`\`\`html
+<article class="doc">
+  <p class="kicker">Release 0.44 review</p>
+  <h1>Search got twice as slow because ranking now runs before the cache</h1>
+  <p class="lead">Every query pays for ranking, even those the cache could answer. Moving ranking back behind the cache restores the speed.</p>
+  <div class="grid" style="--min:96px">
+    <div class="stat"><small>p95 on /search</small><b>462 ms</b><span class="bad">▲ 103%</span></div>
+    <div class="stat"><small>Cache hit rate</small><b>12%</b><span class="bad">▼ from 71%</span></div>
+    <div class="stat"><small>Errors</small><b>0.4%</b><span>no change</span></div>
+  </div>
+  <section>
+    <h2>Ranking moved in front of the cache lookup</h2>
+    <ol class="flow">
+      <li><b>Query</b></li>
+      <li class="hot"><b>Rank v2</b><small>every query, 270 ms</small></li>
+      <li><b>Cache</b><small>12% answered</small></li>
+      <li><b>Results</b></li>
+    </ol>
+  </section>
+  <section>
+    <h2>Ranking is now most of a slow request</h2>
+    <div class="parts" role="img" aria-label="Of 462 ms: ranking 270, index 110, other 82">
+      <i class="accent" style="--v:270"><b>Ranking</b> 270 ms</i><i class="dim" style="--v:110">Index 110</i><i class="dim" style="--v:82">Other 82</i>
+    </div>
+  </section>
+  <p class="callout"><b>What it means</b>Cache ranked results, keyed by query and ranking version: p95 falls to 241 ms in a load test.</p>
+  <p class="source">Source: load test replaying 7 days of traffic against 0.43, 0.44 and the fix.</p>
+</article>
+\`\`\`
+`,
+  "references/deck.md": `# Deck
+
+For an argument or a decision the reader follows one step at a time: a short presentation inside the answer. Each slide is a \`section\` of \`<div class="deck">\`; the kit frames and numbers them. Only the opening \`section.title\` and a one-statement \`section.big\` keep a tall frame, about 16:10 on a wide frame; the other slides take the height of their content, with a modest minimum. Start from the rules and kit in the core (\`SKILL.md\`).
+
+**Page order:** the answer (opening \`section.title\`) → why it matters → one claim with its evidence per slide → the recommendation (\`section.big\` or a last slide with the next steps).
+
+**Rules:**
+
+1. Every slide's \`h2\` is a full-sentence claim ("Ranking now runs before the cache, so every query pays for it"); the rest of the slide is the evidence for that claim and nothing else.
+2. Evidence is a figure, not a list: a \`.stat\` row, \`.bars\`, a \`.flow\`, a \`.compare\` of options with the pick in \`.hot\`. Keep any text to one or two short sentences, so a slide holds no more than a phone screen.
+3. Three to seven slides. Vary the layout with the evidence; don't repeat the same card grid on every slide.
+4. Put the decision or recommendation on the first slide as well as the last, so a reader who stops early still has it.
+5. Up to about five slides stack on the page. For more, or when each slide should be read alone, use \`class="deck stepper"\`: one slide at a time with Back, "n of m" and Next (arrow keys work too). In the PDF export all slides stack in order.
+
+**Typical mistakes:** topic titles ("Background", "Options"); bullet walls copied from a document; a title slide with only a name; decorative images or icons; the same layout on every slide; slides that need a speaker to make sense.
+
+Every part of the example is a kit class; it has no CSS of its own.
+
+**Deck example:**
+
+\`\`\`html
+<div class="deck">
+  <section class="title">
+    <p class="kicker">Search review, release 0.45</p>
+    <h2>Cache ranked results to win back the speed lost in 0.44</h2>
+    <p class="lead">Four days of work brings p95 from 462 ms to about 240 ms and keeps the better ranking.</p>
+  </section>
+  <section>
+    <h2>Ranking now runs before the cache, so every query pays for it</h2>
+    <ol class="flow">
+      <li><b>Query</b></li>
+      <li class="hot"><b>Rank v2</b><small>270 ms, every query</small></li>
+      <li><b>Cache</b><small>hit rate 71% → 12%</small></li>
+    </ol>
+  </section>
+  <section>
+    <h2>Only caching ranked results keeps both the speed and the better ranking</h2>
+    <div class="compare">
+      <div><h3>Revert to Rank v1</h3><ul class="check"><li class="good">1 day</li><li class="bad">Loses 4% of clicks</li></ul></div>
+      <div class="hot"><h3>Cache ranked results <span class="tag accent">Pick</span></h3><ul class="check"><li class="good">p95 about 240 ms</li><li class="warn">4 days</li></ul></div>
+    </div>
+  </section>
+</div>
+\`\`\`
+`,
+  "references/lesson.md": `# Lesson
+
+For a topic the reader wants to understand well enough to use. A lesson moves from a concrete case to the general idea, works one example, and checks understanding once. Start from the rules and kit in the core (\`SKILL.md\`).
+
+**Page order:** goal (title and \`.lead\`: what the reader will be able to do) → a concrete case → the few terms it needs (\`.kv\`) → the model (\`.flow\`, \`.layers\`, \`.tree\` or \`.tabs\` comparing two cases) → a worked example (\`.steps\`) → a check (\`.quiz\`) → recap.
+
+**Rules:**
+
+1. Wrap the page in \`<article class="doc">\`, one \`section\` per stage, with an \`h2\` that states what the stage teaches.
+2. Start with one real, specific case before any definition; name at most four or five new terms.
+3. Show the model as a picture, and contrast the right and the wrong case side by side or in \`.tabs\`.
+4. Work one example step by step with real numbers in \`.steps\`; mark the step that carries the insight with \`.hot\`.
+5. Ask one \`.quiz\` question about applying the idea, not about recalling a word. Make each wrong choice a mistake a reader would really make; the \`.why\` explains the answer. The kit marks the choice, shows the right one and the reason, with no script from you.
+6. End with a three-line recap the reader could repeat to someone else.
+7. Keep the lesson to about three phone screens: a worked example of more than about five steps goes into a \`.stepper\`, a second case into \`.tabs\`, reference detail into \`details\`.
+
+**Typical mistakes:** a wall of definitions before any example; an abstract diagram with no numbers; a quiz about vocabulary; a \`.why\` that only repeats the answer; more than one idea per section; a long page that should be a \`.stepper\`.
+
+Every part of the example is a kit class; it has no CSS of its own.
+
+**Lesson example:**
+
+\`\`\`html
+<article class="doc">
+  <p class="kicker">Lesson, about 3 minutes</p>
+  <h1>A cache only helps when the same question comes back</h1>
+  <p class="lead">You will be able to tell whether a step belongs before or after a cache.</p>
+  <section>
+    <h2>The second identical search is 12 times faster</h2>
+    <p>The first search for "red running shoes" takes 380 ms and its answer is kept. The same search two minutes later comes back in 30 ms.</p>
+    <dl class="kv"><dt>Hit</dt><dd>The answer is already kept.</dd><dt>Miss</dt><dd>The full work runs, and the answer is kept.</dd></dl>
+  </section>
+  <section>
+    <h2>The hit rate decides the average</h2>
+    <ol class="steps">
+      <li><b>At 70% hits</b><p>0.7 × 30 + 0.3 × 380 = 135 ms</p></li>
+      <li class="hot"><b>At 12% hits</b><p>0.12 × 30 + 0.88 × 380 = 338 ms: same code, 2.5 times slower.</p></li>
+    </ol>
+  </section>
+  <section>
+    <h2>Check yourself</h2>
+    <div class="quiz">
+      <p>A new step adds the user's country to every query before the cache. What happens to the hit rate?</p>
+      <button>It goes up</button>
+      <button data-right>It goes down</button>
+      <button>It stays the same</button>
+      <p class="why">One query from 40 countries makes 40 different keys, and each has to miss once.</p>
+    </div>
+  </section>
+  <section>
+    <h2>Recap</h2>
+    <ul><li>A cache saves work only for questions it has seen.</li><li>Steps that change the question belong after the lookup.</li></ul>
+  </section>
+</article>
+\`\`\`
+`,
+  "references/interactive-guide.md": `# Interactive guide
+
+For an idea the reader understands best by trying it, or a task they do in steps. The page opens on a meaningful answer, then invites one change and lets the reader see its effect. Start from the rules and kit in the core (\`SKILL.md\`).
+
+**Page order:** the question, answered in the title → a meaningful default (today's value, not zero) → one guided change ("Drag to 71%…") → free exploration → the takeaway.
+
+**Rules:**
+
+1. The first state already answers the question; the control lets the reader test it. The PDF export shows only that first state, so it must stand on its own.
+2. One control changes one thing. Put its current value in an \`output\` next to it and its effect right below it, in the same view.
+3. Redraw the same elements: set \`--v\` on existing \`.bars\` items or \`.parts\` segments and the kit animates the change. Don't rebuild the chart.
+4. Offer a Reset that returns to the default, and say what the default is.
+5. Keep the model honest and visible: a line under the figure says how the numbers are computed and what they leave out.
+6. For a task in steps, use \`.steps\` when the whole procedure fits one view and a \`.stepper\` (one \`section\` per step) when each step needs its own figure or control; for alternatives, \`.tabs\`. They need no script from you.
+
+**Typical mistakes:** a blank first state waiting for input; several sliders that all move at once; the effect off screen from its control; a result only in colour; a control that changes nothing visible; animations on load; inner scrolling areas.
+
+Every part of the three examples is a kit class; none has CSS of its own.
+
+**Interactive guide example:**
+
+\`\`\`html
+<article class="doc">
+  <h1>Search meets its 200 ms target once about half of all queries hit the cache</h1>
+  <p class="lead">Today's 12% hit rate gives 338 ms. Drag to 71%, the rate 0.43 had, and watch it fall under the target.</p>
+  <label for="rate">Cache hit rate <output id="out" for="rate">12%</output></label>
+  <input id="rate" type="range" min="0" max="100" value="12">
+  <ul class="bars" style="--max:400" aria-live="polite">
+    <li id="now" class="bad" style="--v:338"><span>Average request</span><b>338 ms</b></li>
+    <li class="dim" style="--v:200"><span>Target</span><b>200 ms</b></li>
+  </ul>
+  <button type="button" id="reset">Reset to 12%</button>
+  <p class="source">Average = hit rate × 30 ms + misses × 380 ms. It ignores queueing.</p>
+</article>
+<script>
+  const rate = document.getElementById("rate"), out = document.getElementById("out"), now = document.getElementById("now");
+  const draw = () => {
+    const h = rate.value / 100, ms = Math.round(h * 30 + (1 - h) * 380);
+    out.textContent = rate.value + "%";
+    now.style.setProperty("--v", ms);
+    now.className = ms > 200 ? "bad" : "good";
+    now.querySelector("b").textContent = ms + " ms";
+  };
+  rate.addEventListener("input", draw);
+  document.getElementById("reset").addEventListener("click", () => { rate.value = 12; draw(); });
+  draw();
+</script>
+\`\`\`
+
+The kit has no separate chart for two series. For "A versus B over time", draw both in one \`.chart\`: one \`polyline\` each, the one to look at in the accent and the other \`.dim\` with \`.dash\`, and a \`.pin\` at each line's end instead of a legend. For two equal categories use \`.s1\` and \`.s2\` on the lines and a \`.legend\`.
+
+**Two lines over time:**
+
+\`\`\`html
+<figure class="chart" style="--h:170px">
+  <figcaption>p95 on /search, ms, weeks after release 0.44</figcaption>
+  <ol class="y"><li>600</li><li>300</li><li>0</li></ol>
+  <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"
+       aria-label="Without the fix p95 stays near 460 ms for six weeks; with the fix it falls to about 240 ms by week 3">
+    <polyline class="dim dash" points="0,23 20,24 40,23 60,24 80,23 100,23"/>
+    <polyline points="0,23 20,40 40,59 60,60 80,60 100,60"/>
+  </svg>
+  <span class="pin end dim" style="--x:100;--y:23">Without fix, 462 ms</span>
+  <span class="pin end" style="--x:100;--y:60">With fix, 241 ms</span>
+  <ol class="x"><li>W1</li><li>W2</li><li>W3</li><li>W4</li><li>W5</li><li>W6</li></ol>
+</figure>
+\`\`\`
+
+**Walk-through example (one step at a time):**
+
+\`\`\`html
+<div class="stepper">
+  <section>
+    <h3>1. Find the slow endpoint</h3>
+    <p>Sort p95 by endpoint. Only /search moved: 228 → 462 ms.</p>
+  </section>
+  <section>
+    <h3>2. Find the slow step</h3>
+    <div class="parts" role="img" aria-label="Of 462 ms, ranking takes 270">
+      <i class="accent" style="--v:270">Ranking 270 ms</i><i class="dim" style="--v:192">Rest 192</i>
+    </div>
+  </section>
+  <section>
+    <h3>3. Find why it runs so often</h3>
+    <p>Ranking now runs before the cache, so the hit rate fell from 71% to 12%.</p>
+  </section>
+</div>
+\`\`\`
+`,
+} as const;
+// End of the visuals guide.
 
 export const BUNDLED_PROJECT_SKILLS: ProjectSkillBundle = {
   "mono-agent-memory": { "SKILL.md": MEMORY_SKILL },
   "mono-agent-browser": { "SKILL.md": BROWSER_SKILL },
-  "mono-agent-visuals": { "SKILL.md": VISUALS_SKILL },
+  "mono-agent-visuals": { "SKILL.md": VISUALS_SKILL, ...VISUALS_REFERENCES },
 };
 
 export function isRetiredProjectSkillName(name: string): boolean {

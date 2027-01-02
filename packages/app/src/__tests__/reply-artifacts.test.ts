@@ -219,13 +219,13 @@ describe("reply artifact publication", () => {
     const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
     const skills = available ? [{ name: "mono-agent-visuals", description: "Visual replies" }] : [];
     expect(service.promptForRequest({ metadata: { source: "web" } } as never, skills)).toBe([
-      "Use visuals freely whenever they help: charts, diagrams, comparisons, timelines, mockups, interactive explainers.",
+      "Use visuals freely whenever they help: charts, diagrams, comparisons, timelines, mockups, infographics, slide decks, lessons and interactive guides.",
       "Skip them for short answers and routine coding.",
       `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder.`,
       "Use this form for every file you hand over, PDFs and spreadsheets included: an ordinary link to a local file sends nothing.",
       "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded) and should fill 100% width, with no outer max-width, centring or side padding, and at its natural height, with no maximum height or inner vertical scrolling, because the layout already sets the width and spacing and the conversation scrolls; PDFs open in a reader and other files become download cards; a ```mermaid block draws a diagram.",
       "Reference only files meant for everyone receiving this reply.",
-      ...(available ? ["For polished visuals, load the `mono-agent-visuals` skill once."] : []),
+      ...(available ? ["Before writing an `.html` page, load the `mono-agent-visuals` skill once: it has the page rules, the kit's classes and examples to copy."] : []),
     ].join(" "));
   });
 
