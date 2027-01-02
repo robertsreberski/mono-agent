@@ -52,11 +52,15 @@ const MEMORY_JOURNAL_POLICY_NAMES = [
 ] as const;
 
 const MEMORY_JOURNAL_INPUT_SCHEMA = z.object({
-  fromDate: z.string().optional(),
-  throughDate: z.string().optional(),
-  timeZone: z.string().optional(),
-  limit: z.number().optional(),
-  cursor: z.string().optional(),
+  fromDate: z.string().optional().describe("First calendar day, YYYY-MM-DD. Required on a first call."),
+  throughDate: z.string().optional().describe(
+    `Last calendar day, inclusive, YYYY-MM-DD. A range covers at most ${MEMORY_JOURNAL_MAX_RANGE_DAYS} days; split a longer period into several calls.`,
+  ),
+  timeZone: z.string().optional().describe("IANA time zone for the dates, such as Europe/Amsterdam."),
+  limit: z.number().optional().describe(
+    `Entries per page, a whole number from 1 to ${MEMORY_JOURNAL_MAX_PAGE_SIZE} (default ${MEMORY_JOURNAL_DEFAULT_PAGE_SIZE}). A larger number is treated as ${MEMORY_JOURNAL_MAX_PAGE_SIZE}. Long entries can make a page shorter; when a cursor is returned, use it for the rest.`,
+  ),
+  cursor: z.string().optional().describe("Cursor from the previous page. Send it alone, without the other fields."),
 }).strict();
 
 type MemoryJournalInput = z.infer<typeof MEMORY_JOURNAL_INPUT_SCHEMA>;
@@ -269,13 +273,12 @@ async function handleMemoryJournalRequest(
   input: MemoryJournalInput,
 ) {
   if (input.limit !== undefined && (
-    !Number.isInteger(input.limit)
+    !Number.isSafeInteger(input.limit)
     || input.limit < 1
-    || input.limit > MEMORY_JOURNAL_MAX_PAGE_SIZE
   )) {
     return memoryJournalError(
       "invalid_limit",
-      `limit must be an integer from 1 through ${MEMORY_JOURNAL_MAX_PAGE_SIZE}.`,
+      `limit must be a whole number of at least 1; a page holds at most ${MEMORY_JOURNAL_MAX_PAGE_SIZE} entries.`,
     );
   }
 
@@ -335,7 +338,8 @@ async function handleMemoryJournalRequest(
     return memoryJournalError("journal_unavailable", "The memory journal is temporarily unavailable.");
   }
 
-  const pageSize = input.limit ?? MEMORY_JOURNAL_DEFAULT_PAGE_SIZE;
+  // An oversized page loses nothing: the cursor continues the same snapshot.
+  const pageSize = Math.min(input.limit ?? MEMORY_JOURNAL_DEFAULT_PAGE_SIZE, MEMORY_JOURNAL_MAX_PAGE_SIZE);
   const id = randomUUID();
   const digest = requestScopedCursorDigest([
     CURSOR_VERSION,

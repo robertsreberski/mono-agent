@@ -268,7 +268,6 @@ describe("MemoryJournal MCP contract", () => {
       const invalid = [
         {},
         firstPageArguments({ limit: 0 }),
-        firstPageArguments({ limit: 26 }),
         firstPageArguments({ limit: 1.5 }),
         firstPageArguments({ extra: true }),
         { cursor: "malformed", fromDate: "2026-09-01" },
@@ -279,6 +278,38 @@ describe("MemoryJournal MCP contract", () => {
         expect(result.isError, JSON.stringify(args)).toBe(true);
       }
       expect(store.calls).toEqual([]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("caps an oversized page and continues it with the cursor", async () => {
+    const records = Array.from({ length: 30 }, (_, index) => memoryRecord(`entry-${String(index).padStart(2, "0")}`));
+    const connection = await connectJournal(fakeJournalStore(records));
+    try {
+      const first = await connection.client.callTool({
+        name: MEMORY_JOURNAL_TOOL_NAME, arguments: firstPageArguments({ limit: 100 }),
+      });
+      expect(first.isError).not.toBe(true);
+      const firstBody = structured(first);
+      expect(firstBody.entries).toHaveLength(25);
+      const rest = structured(await connection.client.callTool({
+        name: MEMORY_JOURNAL_TOOL_NAME, arguments: { cursor: firstBody.page.nextCursor },
+      }));
+      expect(rest.entries).toHaveLength(5);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("publishes its page, range and cursor limits in the input schema", async () => {
+    const connection = await connectJournal(fakeJournalStore());
+    try {
+      const { tools } = await connection.client.listTools();
+      const properties = tools[0]!.inputSchema.properties as Record<string, { description?: string }>;
+      expect(properties.limit?.description).toContain("from 1 to 25 (default 10)");
+      expect(properties.throughDate?.description).toContain("at most 31 days");
+      expect(properties.cursor?.description).toContain("Send it alone");
     } finally {
       await connection.close();
     }

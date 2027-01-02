@@ -1280,7 +1280,7 @@ Lite, Journal, or BuJo store when `memory.recallTool.enabled` is on and normal
 tool policy allows it.
 A first call requires `fromDate`, `throughDate`, and an IANA `timeZone`; the
 inclusive range is capped at 31 calendar days. Pages default to 10 and cap at
-25 entries, 8 KiB projected data, and 2 KiB per entry text. The frozen snapshot
+25 entries (a larger `limit` is treated as 25), 8 KiB projected data, and 2 KiB per entry text. The frozen snapshot
 caps at 1,000 entries/2 MiB and continues only with its request-private authenticated,
 run-bound cursor at the exact issued offset.
 It returns curated daily-source provenance and lifecycle state, excludes raw

@@ -84,13 +84,13 @@ export function isRememberToolAllowed(policy: RememberPolicy | undefined): boole
 
 const REMEMBER_INPUT = {
   text: z.string().min(1).describe(
-    "One self-contained fact to store. Stored as a single line: surrounding and "
+    `One self-contained fact to store, at most ${REMEMBER_MAX_CHARACTERS} characters. Stored as a single line: surrounding and `
     + "internal whitespace is normalized, so write it as one sentence.",
   ),
 };
 const REMEMBER_DETAILS_INPUT = {
   ...REMEMBER_INPUT,
-  about: z.string().trim().min(1).max(96).optional().describe("Existing person entity ID for the subject, not the author."),
+  about: z.string().trim().min(1).max(96).optional().describe("Existing person entity ID for the subject, not the author. Use an exact ID shown by MemoryRecall; leave it out when you have none."),
   supersedes: z.string().trim().min(1).max(128).optional().describe("Current captured note/event or enhanced Remember ID returned by MemoryRecall to replace."),
   replaceable: z.boolean().optional().describe("Set true for a scan observation that may be superseded later, even without about."),
 };
