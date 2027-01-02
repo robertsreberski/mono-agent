@@ -569,23 +569,25 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     expect(await inside(id, read)).toEqual([null, "", "until-found"]);
   });
 
-  it("lets a copy of a panel, open or closed, follow in the normal order like anything added later", async () => {
+  it("lets a copy of a panel, open or closed, after the panels or between them, follow in the normal order like anything added later", async () => {
     const id = idFor(78);
     const html = `${TABS}${STEPPER}<script>addEventListener("load", () => {
       for (const box of document.querySelectorAll(".tabs, .stepper")) {
         const [open, closed] = box.querySelectorAll(":scope > section");
-        for (const [panel, name] of [[open, "open"], [closed, "closed"]]) {
+        for (const [panel, name] of [[open, "open"], [closed, "closed"], [closed, "between"]]) {
           const copy = panel.cloneNode(true);
           copy.classList.add("copy-" + name);
           copy.firstElementChild.textContent = "A copy";
-          box.append(copy);
+          if (name === "between") box.insertBefore(copy, closed);
+          else box.append(copy);
         }
       }
     });</script>`;
+    // The frame follows the page with its copies: each was the page's own before the host script measured it.
     await settled(id, await open(id, html));
     const boxes = await inside<{ copies: Record<string, unknown>[]; panel: number }[]>(id, `[...document.querySelectorAll(".tabs, .stepper")].map((box) => ({
       panel: Math.max(...[...box.querySelectorAll(":scope > [data-kit-panel]")].map((panel) => panel.getBoundingClientRect().bottom)),
-      copies: [...box.querySelectorAll(":scope > .copy-open, :scope > .copy-closed")].map((copy) => ({
+      copies: [...box.querySelectorAll(":scope > [class^=copy-]")].map((copy) => ({
         name: copy.className,
         top: copy.getBoundingClientRect().top,
         marked: copy.hasAttribute("data-kit-panel"),
@@ -597,7 +599,7 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     }))`);
     expect(boxes).toHaveLength(2);
     for (const box of boxes) {
-      expect(box.copies.map((copy) => copy.name)).toEqual(["copy-open", "copy-closed"]);
+      expect(box.copies.map((copy) => copy.name)).toEqual(["copy-between", "copy-open", "copy-closed"]);
       for (const copy of box.copies) {
         expect(copy).toMatchObject({ marked: false, inert: false, visible: true, role: null, madeId: false });
         expect(copy.top as number).toBeGreaterThanOrEqual(box.panel);
@@ -658,24 +660,26 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     })()`)).toEqual([true, "Which runs first?"]);
   });
 
-  it("cleans a copied panel added together with a form whose controls shadow the methods", async () => {
+  it("cleans a copied panel added together with a form whose controls shadow the methods, and the frame still follows the page", async () => {
     const id = idFor(87);
     const html = `${TABS}<script>addEventListener("load", () => {
       const box = document.querySelector(".tabs");
       const form = document.createElement("form");
-      form.innerHTML = '<input name="hasAttribute" aria-label="a"><input name="removeAttribute" aria-label="b"><input name="id" aria-label="c">';
+      // querySelectorAll is the one the host script reads on what a page adds.
+      form.innerHTML = ["hasAttribute", "removeAttribute", "id", "matches", "querySelectorAll", "nodeType", "localName"].map((name) => '<input name="' + name + '" aria-label="' + name + '">').join("");
       const copy = box.querySelectorAll(":scope > section")[1].cloneNode(true);
       copy.classList.add("copy");
       box.append(form, copy);
     });</script>`;
-    await settled(id, await open(id, html));
+    const state = await settled(id, await open(id, html));
+    expect(state.errors).toEqual([]);
     expect(await inside(id, `(() => {
       const copy = document.querySelector(".tabs > .copy");
       return { marked: copy.hasAttribute("data-kit-panel"), inert: copy.inert, role: copy.getAttribute("role"), visible: getComputedStyle(copy).visibility, form: document.querySelectorAll(".tabs > form").length };
     })()`)).toEqual({ marked: false, inert: false, role: null, visible: "visible", form: 1 });
   });
 
-  it("keeps every original panel in the set when the page reorders them", async () => {
+  it("keeps every original panel in the set when the page reorders them, at the height the set had", async () => {
     const id = idFor(88);
     const html = `${TABS}${STEPPER}<script>addEventListener("load", () => {
       for (const box of document.querySelectorAll(".tabs, .stepper")) {
@@ -683,21 +687,21 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
         box.insertBefore(third, second);
       }
     });</script>`;
-    await open(id, html);
+    const frame = await open(id, html);
     // Once the page has moved them.
     await waitFor(async () => expect(await inside(id, `[...document.querySelectorAll(".tabs > section")].map((panel) => panel.dataset.tab)`)).toEqual(["Monthly", "Team", "Yearly"]));
+    // The frame fits the page: a moved panel never left the set, so the page was never measured taller.
+    await settled(id, frame);
     const read = `[...document.querySelectorAll(".tabs, .stepper")].map((box) => {
       const panels = [...box.querySelectorAll(":scope > section")];
       return {
         tops: new Set(panels.map((panel) => Math.round(panel.getBoundingClientRect().top))).size,
         shown: panels.filter((panel) => getComputedStyle(panel).visibility === "visible").length,
-        end: panels.map((panel) => panel.hasAttribute("data-kit-end")),
+        marked: panels.filter((panel) => panel.hasAttribute("data-kit-panel")).length,
       };
     })`;
-    // One panel shown, every one in the same place, and the end mark on the one that is now last.
-    // Not the frame's height: the host script measures the move before the kit's observer has moved the end
-    // mark, and keeps the taller height it saw for a moment (a known limit).
-    const expected = { tops: 1, shown: 1, end: [false, false, true] };
+    // One panel shown, every one still marked and in the same place.
+    const expected = { tops: 1, shown: 1, marked: 3 };
     expect(await inside(id, read)).toEqual([expected, expected]);
     await commands.clickInReplyVisual(id, "tab", "Yearly");
     expect(await inside(id, `[...document.querySelectorAll(".tabs > section")].map((panel) => getComputedStyle(panel).visibility)`))
@@ -725,7 +729,7 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
       const copy = document.querySelector("#outer > .copy");
       const ids = [...document.querySelectorAll("[id]")].map((element) => element.id);
       const moved = document.querySelector("#outer > .tabs");
-      const kit = "[data-kit-as], [data-kit-panel], [data-kit-end], [data-kit-tabs], [data-kit-bar], [data-kit-result], [data-kit-answered], [data-kit-picked], [inert], [aria-disabled], [role], [hidden]";
+      const kit = "[data-kit-as], [data-kit-panel], [data-kit-tabs], [data-kit-bar], [data-kit-result], [data-kit-answered], [data-kit-picked], [inert], [aria-disabled], [role], [hidden]";
       return {
         kit: [copy, ...copy.querySelectorAll("*")].filter((element) => element.matches(kit)).map((element) => element.outerHTML.slice(0, 40)),
         text: [...copy.querySelectorAll("p")].filter((p) => getComputedStyle(p).visibility === "visible" && p.getClientRects().length > 0).map((p) => p.textContent),

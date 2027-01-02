@@ -30,6 +30,11 @@ import { VISUAL_PALETTE } from "./visual-palette.js";
  * `.row`, `.track`, `.fill`, `.sub` and `.est`; the kit leaves those names
  * alone except `.seg`, where it sets only layout such pages set themselves.
  */
+/** A panel of a tab set or stepper, once the behaviour script has checked and marked both. */
+const PANEL = ":is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]";
+/** Where `h1`, `h2` and `h3` take the kit's sizes: long pages, slides, options, a split and those panels. */
+const HEADED = `:where(.doc, .deck, .compare, .split, ${PANEL})`;
+
 export const VISUAL_KIT_CSS = `@layer kit {
 *, ::before, ::after { box-sizing: border-box; }
 :root { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular-nums; overflow-wrap: break-word; -webkit-font-smoothing: antialiased; }
@@ -133,14 +138,13 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 :where(.doc figure:not([class]):has(> figcaption)) { display: flex; flex-direction: column; gap: var(--space-2); }
 :where(.doc figcaption) { color: var(--text-muted); font-size: var(--text-sm); }
 .doc { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-lg); line-height: 1.6; }
-.doc > :where(section), .deck > :where(section), .compare > *, :is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]:not([data-kit-end] ~ *) { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.doc > :where(section), .deck > :where(section), .compare > *, ${PANEL} { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .doc > * + :is(section, h2) { margin-top: var(--space-5); }
-:where(.doc, .doc > section, .deck > section, .compare > *, :is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]:not([data-kit-end] ~ *)) > :where(button, select) { align-self: flex-start; }
+:where(.doc, .doc > section, .deck > section, .compare > *, ${PANEL}) > :where(button, select) { align-self: flex-start; }
 .doc section > * + h3 { margin-top: var(--space-2); }
-:where(.doc, .deck, .compare, .split, :is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]:not([data-kit-end] ~ *)) :is(h1, h2, h3) { margin: 0; color: var(--text); font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; text-wrap: balance; }
-:where(.doc, .deck, .compare, .split, :is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]:not([data-kit-end] ~ *)) h1 { font-size: var(--text-2xl); }
-:where(.doc, .deck, .compare, .split, :is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]:not([data-kit-end] ~ *)) h2 { font-size: var(--text-xl); }
-:where(.doc, .deck, .compare, .split, :is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]:not([data-kit-end] ~ *)) h3 { font-size: var(--text-lg); }
+${HEADED} :is(h1, h2, h3) { margin: 0; color: var(--text); font-size: var(--text-lg); font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; text-wrap: balance; }
+${HEADED} h1 { font-size: var(--text-2xl); }
+${HEADED} h2 { font-size: var(--text-xl); }
 .doc :is(p, h1, h2, h3, blockquote, ul:not([class]), ol:not([class])):not(.callout) { max-width: 68ch; }
 .doc p { text-wrap: pretty; }
 .kicker { color: var(--text-muted); font-size: var(--text-sm); font-weight: 600; line-height: 1.4; }
@@ -233,23 +237,22 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 .spark * { fill: none; stroke: var(--tone, var(--accent)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .units { display: inline-block; width: min(calc(var(--n) * 14px), 100%); height: 10px; vertical-align: middle; background: linear-gradient(90deg, var(--tone, var(--accent)) calc(var(--on) / var(--n) * 100%), var(--line-strong) 0); mask: radial-gradient(circle closest-side, black 92%, transparent) 0 0 / calc(100% / var(--n)) 100% repeat-x; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
-/* Tabs, stepper and quiz: only what the behaviour script has checked and marked (data-kit-as), so never data-kit="off";
-   a copy of a panel added after the last one (data-kit-end) is the page's own from the start. */
-:is(.tabs, .stepper)[data-kit-as="stacked"] > [data-kit-panel]:not([data-kit-end] ~ *) + [data-kit-panel]:not([data-kit-end] ~ *) { margin-top: var(--space-5); }
-.tabs[data-kit-as="stacked"] > [data-kit-panel]:not([data-kit-end] ~ *)::before { content: attr(data-tab); color: var(--text-soft); font-size: var(--text-sm); font-weight: 600; }
-:is(.tabs[data-kit-as="tabs"]:has(> [data-kit-tabs]), .stepper[data-kit-as="stepper"]:has(> [data-kit-bar])) { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-4); }
-.tabs[data-kit-as="tabs"] > [data-kit-panel]:not([data-kit-end] ~ *) { grid-area: 2 / 1; }
-.stepper[data-kit-as="stepper"] > [data-kit-panel]:not([data-kit-end] ~ *) { grid-area: 1 / 1; }
-:is(.tabs[data-kit-as="tabs"] > [data-kit-panel]:not([data-kit-end] ~ *), .stepper[data-kit-as="stepper"] > [data-kit-panel]:not([data-kit-end] ~ *))[inert] { visibility: hidden; }
+/* Tabs, stepper and quiz: only what the behaviour script has checked and marked (data-kit-as), so never data-kit="off". */
+:is(.tabs, .stepper)[data-kit-as="stacked"] > [data-kit-panel] + [data-kit-panel] { margin-top: var(--space-5); }
+.tabs[data-kit-as="stacked"] > [data-kit-panel]::before { content: attr(data-tab); color: var(--text-soft); font-size: var(--text-sm); font-weight: 600; }
+:is(.tabs[data-kit-as="tabs"], .stepper[data-kit-as="stepper"]) { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-4); }
+.tabs[data-kit-as="tabs"] > [data-kit-panel] { grid-area: 2 / 1; }
+.stepper[data-kit-as="stepper"] > [data-kit-panel] { grid-area: 1 / 1; }
+:is(.tabs[data-kit-as="tabs"], .stepper[data-kit-as="stepper"]) > [data-kit-panel][inert] { visibility: hidden; }
 .tabs[data-kit-as="tabs"] > [data-kit-tabs] { display: flex; flex-wrap: wrap; column-gap: var(--space-5); border-bottom: 1px solid var(--line); }
 .tabs[data-kit-as="tabs"] > [data-kit-tabs] > button { margin-bottom: -1px; padding: 0 2px; color: var(--text-soft); background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: var(--text-md); }
 .tabs[data-kit-as="tabs"] > [data-kit-tabs] > [aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 650; }
 @media (pointer: coarse) { .tabs[data-kit-as="tabs"] > [data-kit-tabs] > button { min-width: 44px; } }
 .stepper[data-kit-as="stepper"] > [data-kit-bar] { display: flex; align-items: center; gap: var(--space-3); color: var(--text-soft); font-size: var(--text-md); }
 .stepper[data-kit-as="stepper"] > [data-kit-bar] > [aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.quiz[data-kit-as]:has(> button[data-right]) { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
-.quiz[data-kit-as]:has(> button[data-right]) > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
-.quiz[data-kit-as]:has(> button[data-right]) > .why { color: var(--text-soft); }
+.quiz[data-kit-as] { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.quiz[data-kit-as] > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
+.quiz[data-kit-as] > .why { color: var(--text-soft); }
 .quiz[data-kit-as="quiz"] > [data-kit-picked] { border-color: var(--danger); background: var(--danger-soft); }
 .quiz[data-kit-as="quiz"][data-kit-answered] > [data-right] { border-color: var(--success); background: color-mix(in srgb, var(--success) 13%, transparent); }
 .quiz[data-kit-as="quiz"][data-kit-answered] > :is([data-kit-picked], [data-right])::before { content: "\\2715"; content: "\\2715" / ""; margin-right: var(--space-2); color: var(--danger); font-weight: 700; }
@@ -536,7 +539,8 @@ export const VISUAL_FRAME_JS = `(() => {
         if (node.nodeType !== 1) continue;
         changed = true;
         if (node.localName === "iframe") adopt(node);
-        else for (const frame of node.querySelectorAll("iframe[srcdoc]")) adopt(frame);
+        // The prototype's: a form's control named querySelectorAll shadows it.
+        else for (const frame of Element.prototype.querySelectorAll.call(node, "iframe[srcdoc]")) adopt(frame);
       }
     }
     if (changed) added();
@@ -745,51 +749,70 @@ export const VISUAL_FRAME_JS = `(() => {
 
 /**
  * The kit's three behaviours, so a fragment's author writes no script for
- * them: `.tabs` (two or more direct `section` children and nothing else,
- * each with a non-blank `data-tab`) becomes a WAI-ARIA tab
- * list, `.stepper` (two or more direct `section` children and nothing else)
- * shows one section at a time with Back, "n of m" and Next, and `.quiz` (a
- * direct `button[data-right]`) marks a choice right or wrong in words and
- * colour and then shows its `.why`. Every button it makes or takes as a
- * choice is `type="button"`, so none submits a form around it.
+ * them. `.tabs` (two or more direct `section` children and nothing else, each
+ * with a non-blank `data-tab`) becomes a WAI-ARIA tab list. `.stepper` (two or
+ * more direct `section` children and nothing else) shows one section at a
+ * time with Back, "n of m" and Next. `.quiz` (a direct `button[data-right]`)
+ * marks a choice right or wrong in words and colour and then shows its
+ * `.why`; a `.why` the page hid stays hidden. Every button it makes or takes
+ * as a choice is `type="button"`, so none submits a form around it.
  *
  * It runs in a fragment, where the kit's style is live, never in a whole
- * document, and only on exactly that markup: anything else with these class
- * names is left alone, and so is a container that is a `form` or already has
- * a `data-kit` attribute (`data-kit="off"` opts out). The kit presents only
- * what the script has checked and marked with `data-kit-as`: `tabs`,
- * `stepper` or `quiz` once enhanced, `stacked` in the PDF export's paper frame
- * (and the pages nested in it), where every panel, step and answer stays in
- * order on the page, tab labels shown as headings. A container it did not mark
- * keeps the page's own look, and `data-kit-as` is the script's alone.
+ * document, and only on exactly that markup. Anything else with these class
+ * names is left alone, and so is a container that is a `form` or has a
+ * `data-kit` attribute (`data-kit="off"` opts out).
  *
- * The panels it marks (`data-kit-panel`) keep their place in one grid cell
- * (`inert`, not displayed away), so the page is as tall as its tallest panel
- * and a switch never changes its height; anything the page adds later follows
- * in the normal order, a copy of a marked part (and of a widget inside it)
- * losing the kit's marks, state and controls, and the end mark stays on the
- * last original panel however the page reorders them. Focus
- * in a step that is leaving moves to Back or Next. A `.why` the page hid stays
- * hidden. It ships in the host script's element, so nested pages get it the
- * same way.
+ * Marks: the kit's CSS presents only what this script has checked and marked.
+ * The container gets `data-kit-as`: `tabs`, `stepper` or `quiz` once
+ * enhanced, `stacked` in the PDF export's paper frame (and the pages nested
+ * in it), where every panel, step and answer stays in order on the page, tab
+ * names shown as headings. Each panel gets `data-kit-panel`. The marks are
+ * the script's alone: it takes a `data-kit-as` the page wrote off a widget,
+ * and knows by identity (`owned`) what it marked or made.
+ *
+ * Layout: the panels share one grid cell (`inert` and hidden, not displayed
+ * away), so the page is as tall as its tallest panel and a switch never
+ * changes its height. Focus in a step that is leaving moves to Back or Next.
+ *
+ * Copies: what the page adds to a marked container later follows the panels
+ * in the normal order. A copy of a marked part (a cloned panel, and any
+ * widget inside it) carries the marks without being the kit's, so one
+ * observer takes the marks, their state and the kit's controls off it.
+ * Originals the page moves or reorders keep theirs.
+ *
+ * Order: it ships in the host script's element, in front of the host script.
+ * Nested pages get it the same way, and its observer, made first, runs
+ * first: a copy is the page's own again before the host script measures the
+ * page. It runs inside a `try`, so nothing here can stop the host script.
  */
-export const VISUAL_KIT_JS = `(() => {
+export const VISUAL_KIT_JS = `try { (() => {
   const installed = Symbol.for("mono-visual-kit");
   if (document[installed]) return;
   document[installed] = true;
   const script = document.currentScript;
   if (document.querySelector("style[data-mono-visual-kit]") === null) return;
   const paper = window.name === "${PAPER_FRAME_NAME}" || (script !== null && script.dataset.paper !== undefined);
-  // A form's named controls shadow its own properties: read through the prototype.
-  const getter = (name) => Object.getOwnPropertyDescriptor(Element.prototype, name).get;
-  const childrenOf = getter("children");
-  const nameOf = getter("localName");
-  const kids = (element) => [...childrenOf.call(element)];
-  const tag = (element) => nameOf.call(element);
-  // Ids in use (counted once the page is parsed), so a new one never repeats one, and an author's id is
-  // used only when no other element has it.
+  // A form's named controls shadow its own properties and methods, and the page may add a form anywhere:
+  // an element the kit has not checked is read through the prototype.
+  const proto = Element.prototype;
+  const getter = (name) => {
+    const get = Object.getOwnPropertyDescriptor(proto, name).get;
+    return (element) => get.call(element);
+  };
+  const method = (name) => (element, ...rest) => proto[name].call(element, ...rest);
+  const tag = getter("localName");
+  const children = getter("children");
+  const kids = (element) => [...children(element)];
+  const has = method("hasAttribute");
+  const read = method("getAttribute");
+  const drop = method("removeAttribute");
+  const matches = method("matches");
+  const all = method("querySelectorAll");
+  const remove = method("remove");
+  // Ids in use, counted once the page is parsed: a new id never repeats one, and an author's id is used
+  // only when no other element has it.
   const taken = new Map();
-  // The parts the kit marked or made, and each id it made with the element it made it for.
+  // What the kit marked or made, by identity, and each id it made with the element it made it for.
   const owned = new WeakSet();
   const minted = new Map();
   let count = 0;
@@ -800,6 +823,7 @@ export const VISUAL_KIT_JS = `(() => {
     minted.set(made, element);
     return element.id = made;
   };
+  // The element's id, made when it has none; null when another element has the same one.
   const unique = (element) => {
     if (!element.id) fresh(element);
     return taken.get(element.id) > 1 ? null : element.id;
@@ -810,63 +834,50 @@ export const VISUAL_KIT_JS = `(() => {
     if (text) element.textContent = text;
     return element;
   };
-  // Two or more children, every one of them a section.
-  const sections = (box) => {
-    const children = kids(box);
-    return children.length > 1 && children.every((child) => tag(child) === "section") ? children : null;
-  };
-  const mark = (element, attribute) => {
-    element.setAttribute(attribute, "");
+  const mark = (element, attribute, value = "") => {
+    element.setAttribute(attribute, value);
     owned.add(element);
   };
-  // Elements the page adds may be forms, whose controls shadow these: always the prototype's.
-  const method = (name) => (element, ...rest) => Element.prototype[name].call(element, ...rest);
-  const has = method("hasAttribute");
-  const read = method("getAttribute");
-  const drop = method("removeAttribute");
-  const is = method("matches");
-  // The marks a copy of a part would carry, and the state that comes with them.
-  const marks = ["data-kit-as", "data-kit-panel", "data-kit-end", "data-kit-picked", "data-kit-answered", "data-kit-choice", "data-kit-hid"];
+  // What a copy of a marked part carries: the marks, and the state that came with them.
+  const marks = ["data-kit-as", "data-kit-panel", "data-kit-picked", "data-kit-answered", "data-kit-choice", "data-kit-hid"];
   const state = ["role", "aria-labelledby", "tabindex", "inert", "hidden", "aria-disabled"];
-  // One element of a copy: the kit's controls in it go, a marked part loses its marks and their state, so a
-  // copied widget reads in the normal order, and it never keeps an id the kit made for another element.
-  // What the kit marked, made or named itself, moved rather than copied, is left as it is.
+  // One element of a copy. A control the kit made goes; a marked part loses its marks and their state, so
+  // it reads in the normal order; an id the kit made for another element goes too.
   const clean = (element) => {
     if (owned.has(element)) return;
-    if (is(element, "[data-kit-tabs], [data-kit-bar], [data-kit-result]")) return method("remove")(element);
+    if (matches(element, "[data-kit-tabs], [data-kit-bar], [data-kit-result]")) return remove(element);
     const id = read(element, "id");
     if (minted.has(id) && minted.get(id) !== element) drop(element, "id");
     if (marks.some((name) => has(element, name))) for (const name of [...marks, ...state]) drop(element, name);
   };
-  // The last of the original panels still in the container carries the end mark, however the page moves
-  // them. What the page adds later (a cloned panel, say) follows in the normal order, everything in it
-  // cleaned, each element on its own.
-  const keep = (box, panels) => {
-    const end = () => {
-      const last = kids(box).filter((child) => panels.includes(child)).at(-1);
-      for (const panel of panels) panel.toggleAttribute("data-kit-end", panel === last);
-    };
-    end();
-    new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (!(node instanceof Element) || owned.has(node)) continue;
-          for (const element of [node, ...method("querySelectorAll")(node, "*")]) {
-            try { clean(element); } catch {}
-          }
+  // Made now, before the host script makes its own observer, so this one runs first: what the page adds
+  // to a marked container is cleaned, each element on its own, before the host script measures the page.
+  // What the kit marked or made, moved rather than copied, is left as it is.
+  new MutationObserver((records) => {
+    for (const record of records) {
+      if (!owned.has(record.target) || !has(record.target, "data-kit-as")) continue;
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element) || owned.has(node)) continue;
+        for (const element of [node, ...all(node, "*")]) {
+          try { clean(element); } catch {}
         }
       }
-      end();
-    }).observe(box, { childList: true });
-  };
+    }
+  }).observe(document, { childList: true, subtree: true });
   const typing = (target) => target.closest("input, select, textarea, [contenteditable]") !== null;
-  const name = (list, box) => {
+  // The tab list's name: the container's own label, else the heading right before it, else "Views".
+  const label = (list, box) => {
     const before = box.previousElementSibling;
     const heading = before !== null && /^h[1-6]$/.test(before.localName) ? before : null;
     if (box.hasAttribute("aria-labelledby")) list.setAttribute("aria-labelledby", box.getAttribute("aria-labelledby"));
     else if (box.hasAttribute("aria-label")) list.setAttribute("aria-label", box.getAttribute("aria-label"));
     else if (heading !== null && unique(heading) !== null) list.setAttribute("aria-labelledby", heading.id);
     else list.setAttribute("aria-label", heading !== null ? heading.textContent.trim() : "Views");
+  };
+  // Two or more children, every one of them a section.
+  const sections = (box) => {
+    const panels = kids(box);
+    return panels.length > 1 && panels.every((panel) => tag(panel) === "section") ? panels : null;
   };
   // The contract each behaviour checks: its parts, or null.
   const valid = {
@@ -881,7 +892,7 @@ export const VISUAL_KIT_JS = `(() => {
     const list = make("div");
     list.setAttribute("role", "tablist");
     mark(list, "data-kit-tabs");
-    name(list, box);
+    label(list, box);
     const buttons = panels.map((panel) => {
       const tab = make("button", panel.getAttribute("data-tab").trim());
       tab.setAttribute("role", "tab");
@@ -949,21 +960,21 @@ export const VISUAL_KIT_JS = `(() => {
     box.append(bar);
     go(0);
   };
-  const quiz = (box, children) => {
-    const choices = children.filter((child) => tag(child) === "button");
+  const quiz = (box, parts) => {
+    const choices = parts.filter((part) => tag(part) === "button");
     // A choice never submits a form the quiz sits in.
     for (const choice of choices) {
       choice.type = "button";
       mark(choice, "data-kit-choice");
     }
-    const question = children.find((child) => tag(child) === "p" && !child.classList.contains("why"));
+    const question = parts.find((part) => tag(part) === "p" && !part.classList.contains("why"));
     box.setAttribute("role", "group");
     if (question !== undefined && unique(question) !== null) box.setAttribute("aria-labelledby", question.id);
     // Only the reasons the page shows: one it hid (until-found included) stays as it is.
-    const why = children.filter((child) => child.classList.contains("why") && !child.hasAttribute("hidden"));
-    for (const part of why) {
-      part.hidden = true;
-      mark(part, "data-kit-hid");
+    const why = parts.filter((part) => part.classList.contains("why") && !part.hasAttribute("hidden"));
+    for (const reason of why) {
+      reason.hidden = true;
+      mark(reason, "data-kit-hid");
     }
     const result = make("p");
     result.setAttribute("role", "status");
@@ -979,41 +990,39 @@ export const VISUAL_KIT_JS = `(() => {
       for (const each of choices) each.setAttribute("aria-disabled", "true");
       result.className = right ? "good" : "bad";
       result.textContent = right ? "Right." : "Not quite. The answer is " + answer + ".";
-      for (const part of why) part.hidden = false;
+      for (const reason of why) reason.hidden = false;
     });
   };
-  // Before the host script measures the page for the first time. Each container on its own: one that
-  // fails leaves the others working. A form (its controls shadow its properties) or a container with a
-  // data-kit of its own, data-kit="off" included, is left alone. On paper a valid one is only marked
-  // stacked, with its panels, so it reads top to bottom.
-  // The order matters: this listener is on the document, so it runs before the host script's on the window,
-  // and the controls the kit makes exist when that one tells the console whether the page has any.
+  // On the document, so it runs before the host script's listener on the window: the page is enhanced
+  // before its first measurement, and the controls the kit makes exist when the host script tells the
+  // console whether the page has any.
   document.addEventListener("DOMContentLoaded", () => {
     for (const element of document.querySelectorAll("[id]")) {
-      const own = read(element, "id");
-      taken.set(own, (taken.get(own) || 0) + 1);
+      const id = read(element, "id");
+      taken.set(id, (taken.get(id) || 0) + 1);
     }
     // The mark is the script's: one the page wrote (or copied) on a widget means nothing.
-    for (const element of document.querySelectorAll(":is(.tabs, .stepper, .quiz)[data-kit-as]")) drop(element, "data-kit-as");
+    for (const box of document.querySelectorAll(":is(.tabs, .stepper, .quiz)[data-kit-as]")) drop(box, "data-kit-as");
     for (const [kind, enhance] of [["tabs", tabs], ["stepper", stepper], ["quiz", quiz]]) {
       for (const box of document.querySelectorAll("." + kind)) {
+        // Each container on its own: one that fails leaves the others working.
         try {
+          // Not a form, whose controls shadow its properties, nor one with a data-kit of its own ("off").
           if (tag(box) === "form" || has(box, "data-kit")) continue;
           const parts = valid[kind](box);
           if (parts === null) continue;
-          if (paper) {
-            if (kind !== "quiz") for (const panel of parts) mark(panel, "data-kit-panel");
-          } else enhance(box, parts);
-          box.setAttribute("data-kit-as", paper ? "stacked" : kind);
-          owned.add(box);
-          keep(box, kind === "quiz" ? [] : parts);
+          // On paper a valid one is only marked, with its panels, so it reads top to bottom.
+          if (!paper) enhance(box, parts);
+          else if (kind !== "quiz") for (const panel of parts) mark(panel, "data-kit-panel");
+          mark(box, "data-kit-as", paper ? "stacked" : kind);
         } catch {}
       }
     }
   });
-})();`
-  // Its comments are for this file: the page gets the code alone.
-  .replace(/^ *\/\/.*\n/gmu, "");
+})(); } catch {}`
+  // The page gets the code alone: the comments and the indentation are for this file.
+  .replace(/^ *\/\/.*\n/gmu, "")
+  .replace(/^ +/gmu, "");
 
 /** Names a visual reads, as CSS custom properties. */
 export const VISUAL_TOKEN_NAMES = [
@@ -1146,7 +1155,7 @@ export function replyVisualPreamble(theme: WebTheme, wholeDocument: boolean): st
     ? `<template data-mono-visual-kit><style>${VISUAL_KIT_CSS}</style></template>`
     : `<style data-mono-visual-kit>${VISUAL_KIT_CSS}</style>`;
   return `<!doctype html><style data-mono-visual>${colours}\n${VISUAL_BASE_CSS}</style>${kit}`
-    + `<script data-mono-visual data-theme="${theme}">${VISUAL_FRAME_JS}\n${VISUAL_KIT_JS}</script>`;
+    + `<script data-mono-visual data-theme="${theme}">${VISUAL_KIT_JS}\n${VISUAL_FRAME_JS}</script>`;
 }
 
 /**
