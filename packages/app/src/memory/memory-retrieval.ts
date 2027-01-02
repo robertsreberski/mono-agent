@@ -10,16 +10,19 @@ import type {
 } from "@mono-agent/contracts";
 import { createLoopbackMcpEndpoint } from "../mcp/loopback-transport.js";
 import {
+  automaticIntentEligible,
   AUTO_RECALL_BACKEND_HITS,
   excludeSameConversationRecallHits,
   AUTO_RECALL_MAX_BYTES,
   formatPossiblyRelevantBlock, POSSIBLY_RELEVANT_MAX_BYTES,
+  recallLineStatus,
   selectPossiblyRelevantRecallHits,
   type JournalBrowseInput,
   type JournalBrowseSnapshot
 } from "@mono-agent/memory/bujo";
 
-import { formatMemoryBackground, formatMemoryProfile } from "./memory-guidance.js";
+import { formatMemoryBackground, formatMemoryProfile, safeLine } from "./memory-guidance.js";
+import { MemoryRecallFilter, RECALL_FILTER_CANDIDATE_LIMIT, type MemoryRecallFilterOptions } from "./memory-recall-filter.js";
 import { type LabelRecallStore } from "./recall-contract.js";
 import { isHostProcessJobWakeRecall } from "../process-jobs/process-jobs-context.js";
 import { readLabelSections } from "./memory-label-sections.js";
@@ -68,6 +71,7 @@ interface MemoryRetrievalServiceOptions {
   readonly source?: string;
   readonly profileEnabled?: boolean;
   readonly intentExpiry?: boolean;
+  readonly filter?: MemoryRecallFilterOptions;
 }
 
 interface SharedMemoryRecallRuntimeExtensionOptions {
@@ -135,6 +139,13 @@ function freshMemoryLines(content: string, exclude: (line: string) => boolean): 
   }).join("\n\n");
 }
 
+interface RecallPresentation {
+  readonly suppressed: boolean;
+  readonly profileContent: () => string | undefined;
+  readonly profileLines: ReadonlySet<string>;
+  readonly excludeLine: (line: string) => boolean;
+}
+
 interface SharedRecallHit {
   readonly score: number;
   readonly record: {
@@ -167,6 +178,7 @@ export class MemoryRetrievalService implements MemoryStore {
   private readonly conversations = new Map<string, ConversationRecallState>();
   private readonly profileEnabled: boolean;
   private readonly intentExpiry: boolean;
+  private readonly filter: MemoryRecallFilter | undefined;
   readonly persistCompletedTurn?: (turn: MemoryCompletedTurn) => Promise<MemoryCompletedTurnResult>;
 
   constructor(
@@ -177,6 +189,7 @@ export class MemoryRetrievalService implements MemoryStore {
     this.source = options.source ?? "memory";
     this.profileEnabled = options.profileEnabled === true && store.tier?.() === "bujo";
     this.intentExpiry = options.intentExpiry === true && store.tier?.() === "bujo";
+    this.filter = options.filter === undefined ? undefined : new MemoryRecallFilter(options.filter);
     const persistCompletedTurn = store.persistCompletedTurn;
     if (persistCompletedTurn !== undefined) {
       // Preserve capability detection: stores without the strong method leave
@@ -184,6 +197,8 @@ export class MemoryRetrievalService implements MemoryStore {
       this.persistCompletedTurn = (turn) => persistCompletedTurn.call(store, turn);
     }
   }
+
+  recallFilterEnabled(): boolean { return this.filter !== undefined; }
 
   async load(conversationId: string, query?: string, options: MemoryLoadOptions = {}): Promise<MemoryBlock | undefined> {
     if (!this.profileEnabled && !this.intentExpiry) return await this.loadLegacy(conversationId, query, options);
@@ -218,27 +233,36 @@ export class MemoryRetrievalService implements MemoryStore {
           profile = formatMemoryProfile(this.store, options.hostLocalDate ?? options.hostDate ?? new Date().toISOString().slice(0, 10), this.maxBytes, options.hostInstant);
         } catch { options.onWarning?.("memory_profile_unavailable"); }
       }
+      const profileChanged = (): boolean => profile !== undefined && profile.fingerprint !== state.profileFingerprint;
+      const profileContent = (): string | undefined => {
+        if (!profileChanged()) return undefined;
+        if (profile!.content) return profile!.content;
+        const empty = state.profileFingerprint === undefined ? ""
+          : "## Owner profile (current owner-stated background)\n- No active supported profile entries.";
+        return Buffer.byteLength(empty, "utf8") <= this.maxBytes ? empty : "";
+      };
+      // Even a changed profile excludes identical lines from the similarity/background block.
+      const profileLines = new Set(profile?.entries.map((entry) => `- ${entry.text}`));
+      const excludeLine = (line: string): boolean => profileLines.has(line)
+        || (options.retainedContext === true && state.served.has(fingerprint(line)));
       let recall: MemoryBlock | undefined;
       try {
-        recall = await this.loadLegacy(conversationId, query ?? "", { ...options, turnId }, new Set(profile?.entries.map((entry) => entry.id)));
+        recall = await this.loadLegacy(conversationId, query ?? "", { ...options, turnId },
+          new Set(profile?.entries.map((entry) => entry.id)), this.filter === undefined ? undefined
+            : { suppressed: suppress, profileContent, profileLines, excludeLine });
       } catch (error) {
+        options.recallFilter?.abortSignal.throwIfAborted();
         if (!this.profileEnabled || !owner) throw error;
         options.onWarning?.("memory_recall_unavailable");
       }
       if (!owner || suppress) return undefined;
-      const profileChanged = profile !== undefined && profile.fingerprint !== state.profileFingerprint;
-      const emptyReplacement = profileChanged && profile!.content.length === 0 && state.profileFingerprint !== undefined
-        ? "## Owner profile (current owner-stated background)\n- No active supported profile entries." : "";
-      const profileContent = profileChanged ? profile!.content || (Buffer.byteLength(emptyReplacement, "utf8") <= this.maxBytes ? emptyReplacement : "") : undefined;
-      // Even a changed profile excludes identical lines from the similarity/background block.
-      const profileLines = new Set(profile?.entries.map((entry) => `- ${entry.text}`));
-      const recallContent = recall === undefined ? "" : freshMemoryLines(recall.content,
-        (line) => profileLines.has(line) || (options.retainedContext === true && state!.served.has(fingerprint(line))));
-      let content = [profileContent, recallContent].filter(Boolean).join("\n\n");
+      const recallContent = recall === undefined ? "" : freshMemoryLines(recall.content, excludeLine);
+      const profileText = profileContent();
+      let content = [profileText, recallContent].filter(Boolean).join("\n\n");
       // Whole-entry byte budget; the Unicode profile budget is enforced separately.
       const omittedRecall = Buffer.byteLength(content, "utf8") > this.maxBytes;
-      if (omittedRecall) content = profileContent || recallContent;
-      if (!isolated) turn.receipt = { conversationId, state, ...(profileChanged ? { profileFingerprint: profile!.fingerprint } : {}),
+      if (omittedRecall) content = profileText || recallContent;
+      if (!isolated) turn.receipt = { conversationId, state, ...(profileChanged() ? { profileFingerprint: profile!.fingerprint } : {}),
         lines: content.split("\n").filter((line) => line.startsWith("- ")).map(fingerprint) };
       return content ? { kind: "markdown", source: this.source, content, traceContent: false,
         truncated: omittedRecall || (profile?.truncated ?? false) || (recall?.truncated ?? false) } : undefined;
@@ -258,8 +282,9 @@ export class MemoryRetrievalService implements MemoryStore {
   }
 
   resetRecallContext(conversationId?: string): void {
-    if (conversationId === undefined) { this.conversations.clear(); this.turns.clear(); }
+    if (conversationId === undefined) { this.conversations.clear(); this.releaseAllTurns(); }
     else {
+      this.filter?.reset(conversationId);
       this.conversations.delete(fingerprint(conversationId));
       for (const [id, turn] of this.turns) if (turn.context?.conversationId === conversationId) this.turns.delete(id);
     }
@@ -270,6 +295,7 @@ export class MemoryRetrievalService implements MemoryStore {
     query?: string,
     options: MemoryLoadOptions = {},
     profileIds: ReadonlySet<string> = new Set(),
+    presentation?: RecallPresentation,
   ): Promise<MemoryBlock | undefined> {
     // Host-issued wake identity is bound to the exact responder invocation,
     // not inferred from the query or an untrusted client-supplied JSON field.
@@ -286,7 +312,8 @@ export class MemoryRetrievalService implements MemoryStore {
       // An uncached non-owner load could only feed automatic context, which
       // non-owner turns never receive; skip the lookup entirely.
       if (ephemeral && options.ownerTurn !== true) return undefined;
-      this.turnCache(turnId).context = { ...options, conversationId };
+      const { recallFilter: _recallFilter, ...recallContext } = options;
+      this.turnCache(turnId).context = { ...recallContext, conversationId };
       let outcome: MemoryRecallOutcome;
       if (ephemeral || originalQuestion.length === 0) {
         if (!ephemeral) this.setOriginalUnavailable(turnId, "empty");
@@ -336,7 +363,7 @@ export class MemoryRetrievalService implements MemoryStore {
         ...(asOf === undefined ? {} : { asOf }), ...(now === undefined ? {} : { now }),
       }).filter((hit) => !profileIds.has(hit.record.id));
       const budget = Math.min(this.maxBytes, POSSIBLY_RELEVANT_MAX_BYTES);
-      const block = hits.length > 0
+      let block = hits.length > 0
         ? formatPossiblyRelevantBlock(hits, recallAttributions(this.store, hits), budget, asOf, now) : undefined;
       let background: ReturnType<typeof formatMemoryBackground>;
       try {
@@ -346,6 +373,41 @@ export class MemoryRetrievalService implements MemoryStore {
       } catch {
         // Corrupt or temporarily unavailable labels must not erase ordinary recall.
         background = undefined;
+      }
+      if (this.filter !== undefined && outcome.degradation === undefined && !shortOwnerQuery && query !== undefined
+        && presentation?.suppressed !== true) {
+        const profile = presentation?.profileContent();
+        const backgroundContent = background?.content ?? "";
+        const visible = (text: string): string => presentation === undefined ? text : freshMemoryLines(text, presentation.excludeLine);
+        const legacyRecall = visible([block?.content, backgroundContent].filter(Boolean).join("\n\n"));
+        if (!profile || joinedRecallBytes(profile, legacyRecall) <= this.maxBytes) {
+          // Keep the labelled projection exactly as it was, including its legacy
+          // ID exclusions. Filter picks can only spend the remaining space.
+          const visibleBackground = visible(backgroundContent);
+          const reserved = Buffer.byteLength(visibleBackground, "utf8") + (visibleBackground ? 2 : 0)
+            + (profile ? Buffer.byteLength(profile, "utf8") + 2 : 0);
+          const filteredBudget = Math.min(budget, this.maxBytes - reserved);
+          const backgroundLines = new Set(backgroundContent.split("\n"));
+          const candidates = automaticHits.slice(0, RECALL_FILTER_CANDIDATE_LIMIT).filter(({ record }) =>
+            !profileIds.has(record.id) && (!this.intentExpiry || automaticIntentEligible(record))
+            && !presentation?.profileLines.has(`- ${safeLine(record.text)}`) && !backgroundLines.has(`- ${safeLine(record.text)}`));
+          const attributions = recallAttributions(this.store, candidates);
+          // Resolve identical texts first, as the score-based selection does: a
+          // served current line must not let its superseded copy through.
+          const unique = uniqueFilterCandidates(candidates, asOf, now).filter((hit) => {
+            const entry = formatPossiblyRelevantBlock([hit], attributions, filteredBudget, asOf, now);
+            return entry !== undefined && visible(entry.content).length > 0;
+          });
+          if (unique.length > 0) {
+            const selected = await this.filter.select(conversationId, turnId, query,
+              asOf ?? new Date().toISOString().slice(0, 10), unique.map(({ record }) => record), options);
+            if (selected !== undefined) {
+              const picks = unique.filter(({ record }) => selected.has(record.id))
+                .sort((a, b) => (a.record.createdAt ?? "").localeCompare(b.record.createdAt ?? ""));
+              block = formatPossiblyRelevantBlock(picks, attributions, filteredBudget, asOf, now);
+            }
+          }
+        }
       }
       if (block === undefined && !background?.content) return undefined;
       if (block !== undefined) this.recordServed(turnId, block.shown);
@@ -475,15 +537,22 @@ export class MemoryRetrievalService implements MemoryStore {
   }
 
   releaseTurn(turnId: string): void {
+    this.releaseRecallSearch(turnId);
+    this.filter?.release(turnId);
+  }
+
+  /** A provider attempt can close the explicit tool before the harness retries the logical turn. */
+  releaseRecallSearch(turnId: string): void {
     this.turns.delete(turnId);
   }
 
   releaseAllTurns(): void {
     this.turns.clear();
+    this.filter?.reset();
   }
 
   private invalidateRecallQueries(): void {
-    if (!this.profileEnabled && !this.intentExpiry) { this.releaseAllTurns(); return; }
+    if (!this.profileEnabled && !this.intentExpiry) { this.turns.clear(); return; }
     // Writes invalidate search results, not pending or already-prepared delivery
     // receipts. Keep the turn object, but replace its search generation so work
     // already in flight cannot populate the current expansion cache.
@@ -684,6 +753,7 @@ export function createSharedMemoryRecallRuntimeExtension(
 ): (input: { readonly runId: string }) => Promise<MemoryRecallRuntimeExtension> {
   return async ({ runId }) => {
     const boundStore = service.bindRecallStore(runId);
+    const release = service.recallFilterEnabled() ? () => service.releaseRecallSearch(runId) : () => service.releaseTurn(runId);
     let startupCleanupSucceeded = false;
     try {
       const endpoint = await createLoopbackMcpEndpoint({
@@ -695,7 +765,7 @@ export function createSharedMemoryRecallRuntimeExtension(
         ...(options.listen === undefined ? {} : { listen: options.listen }),
         // An abort-ignoring provider may outlive its concurrency permit. Once
         // the endpoint closes, no tool can use this turn's cache again.
-        onRelease: () => { service.releaseTurn(runId); },
+        onRelease: release,
       });
       return {
         runtimeOptions: { mcpServers: { [MEMORY_RECALL_MCP_SERVER_NAME]: { type: "http", url: endpoint.url } } },
@@ -703,10 +773,10 @@ export function createSharedMemoryRecallRuntimeExtension(
       };
     } catch (error) {
       if (!startupCleanupSucceeded) throw error;
-      service.releaseTurn(runId);
+      release();
       try { options.onUnavailable?.(error); } catch { /* diagnostics are best-effort */ }
       // Automatic recall already ran. Omit only the explicit tool on startup failure.
-      return { runtimeOptions: { mcpServers: {} }, cleanup: async () => { service.releaseTurn(runId); } };
+      return { runtimeOptions: { mcpServers: {} }, cleanup: async () => { release(); } };
     }
   };
 }
@@ -730,6 +800,22 @@ function clampLimit(limit: number | undefined, fallback: number): number {
 }
 
 
+
+function joinedRecallBytes(profile: string, recall: string): number {
+  return Buffer.byteLength(profile, "utf8") + (recall ? 2 + Buffer.byteLength(recall, "utf8") : 0);
+}
+
+/** A current copy wins for identical texts; surviving candidates keep backend rank. */
+function uniqueFilterCandidates(hits: readonly SharedRecallHit[], asOf?: string, now?: string): readonly SharedRecallHit[] {
+  const best = new Map<string, number>();
+  hits.forEach((hit, index) => {
+    const key = hit.record.text.trim();
+    const prior = best.get(key);
+    if (prior === undefined || (recallLineStatus(hits[prior]!.record, asOf, now) !== "current"
+      && recallLineStatus(hit.record, asOf, now) === "current")) best.set(key, index);
+  });
+  return hits.filter((hit, index) => best.get(hit.record.text.trim()) === index);
+}
 
 /** Reader-facing attribution when every label on the line agrees. */
 function recallAttributions(store: SharedRecallStore, hits: readonly SharedRecallHit[]): ReadonlyMap<string, string> {

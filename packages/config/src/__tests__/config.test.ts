@@ -4003,6 +4003,38 @@ describe("resolveJsonMonoAgentConfig", () => {
     } as MonoAgentConfigJson })).toThrow(/memory\.capture requires/u);
   });
 
+  it("validates BuJo-only automatic recall selection and resolves its independent defaults", () => {
+    const model = "openai-codex:gpt-5.6-terra";
+    const read = (filter?: unknown, mode: string = "bujo") => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
+      ...baseJson, memory: {
+        path: "./mem", mode, writeMode: "disabled",
+        embeddings: { provider: "ollama" }, llm: { provider: "ollama", model: "gemma4:4b" },
+        recall: { recency: true, ...(filter === undefined ? {} : { filter }) },
+      },
+    } as MonoAgentConfigJson });
+    expect(read().memory?.recall).toEqual({ recency: true });
+    expect(read({ model }).memory?.recall?.filter).toEqual({ model, effort: "none", timeoutMs: 3000 });
+    expect(read({ model, effort: "low", timeoutMs: 10_000 }).memory?.recall?.filter)
+      .toEqual({ model, effort: "low", timeoutMs: 10_000 });
+    for (const invalid of [null, [], 42, true, {}, { model, extra: true }]) {
+      expect(() => read(invalid)).toThrow(expect.objectContaining({ code: "invalid_json" }));
+    }
+    for (const invalid of [null, 1, "", ` ${model}`, "openai-codex:", "not-a-reference"]) {
+      expect(() => read({ model: invalid })).toThrow(/memory\.recall\.filter\.model/u);
+    }
+    for (const effort of [null, "", "auto", " none", 1]) {
+      expect(() => read({ model, effort })).toThrow(/memory\.recall\.filter\.effort/u);
+    }
+    for (const timeoutMs of [null, "3000", 0, 1.5, 10_001]) {
+      expect(() => read({ model, timeoutMs })).toThrow(/memory\.recall\.filter\.timeoutMs/u);
+    }
+    for (const mode of ["lite", "journal"]) {
+      expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
+        ...baseJson, memory: { path: "./mem", mode, recall: { filter: { model } } },
+      } as MonoAgentConfigJson })).toThrow(expect.objectContaining({ details: expect.objectContaining({ path: "memory.recall.filter" }) }));
+    }
+  });
+
   it("rejects memory.writeMode 'capture' unless mode is 'bujo'", () => {
     expect(() =>
       resolveJsonMonoAgentConfig({

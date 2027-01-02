@@ -70,6 +70,14 @@ export async function credentialsSection(
     }
   }
 
+  if (config.memory?.recall?.filter !== undefined) {
+    try {
+      refs.push({ label: "Recall filter model", ref: parseMonoRuntimeModelReference(config.memory.recall.filter.model) });
+    } catch {
+      // A malformed reference is reported by memory validation.
+    }
+  }
+
   const authenticatedRefs = refs;
   if (authenticatedRefs.length === 0) {
     return {

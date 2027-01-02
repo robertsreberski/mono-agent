@@ -173,6 +173,18 @@ describe("provider auth status", () => {
       .toContainEqual({ kind: "memory_llm", label: "Capture reconcile model", model: "openai-codex:gpt-5.5" });
   });
 
+  it("tracks the recall filter model even when capture uses another provider", async () => {
+    const base = configWith("/missing");
+    const config = { ...base, memory: { ...base.memory, recall: { filter: {
+      model: "openai-codex:gpt-5.6-terra", effort: "none", timeoutMs: 3000,
+    } } } } as MonoAgentConfig;
+    const snapshot = await providerAuthStatusSnapshot({ config, env: {}, drivers: [],
+      input: { cwd: "/tmp", configPath: "/tmp/config.json", env: {} }, observations: createProviderAuthObservationTracker(),
+    });
+    expect(snapshot.providers.find((provider) => provider.providerId === "openai-codex")?.usages)
+      .toContainEqual({ kind: "memory_llm", label: "Recall filter model", model: "openai-codex:gpt-5.6-terra" });
+  });
+
   it("reports stored, expired, and keyless local states separately from live verification", async () => {
     const dir = await mkdtemp(join(tmpdir(), "mono-agent-provider-status-"));
     tempDirs.push(dir);

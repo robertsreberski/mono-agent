@@ -372,8 +372,13 @@ export interface MonoAgentConfig {
      * disabling automatic memory context.
      */
     readonly recallTool?: { readonly enabled: boolean };
-    /** BuJo-only intention expiry and deliberate recency; independently default off. */
-    readonly recall?: { readonly intentExpiry?: boolean; readonly recency?: boolean };
+    /** Optional BuJo recall policies, independently default off. */
+    readonly recall?: {
+      readonly intentExpiry?: boolean;
+      readonly recency?: boolean;
+      /** One fallback-free agent-host completion for automatic owner recall. */
+      readonly filter?: { readonly model: string; readonly effort: EffortLevel; readonly timeoutMs: number };
+    };
     /** BuJo-only deterministic owner label profile; default off. */
     readonly profile?: { readonly enabled: boolean };
     /**

@@ -3,11 +3,12 @@ import type { MonoAgentConfig } from "@mono-agent/config";
 import type { ChannelLogger } from "@mono-agent/contracts";
 
 import {
+  configuredMemoryForHarness,
   createConfiguredMemory,
   createConfiguredMemoryForApp,
 } from "../composition/configured-memory.js";
 import { resolveMemoryRecallSettings } from "../memory/memory-recall-settings.js";
-import { isSharedRecallStore, MemoryRetrievalService } from "../memory/memory-retrieval.js";
+import { MemoryRetrievalService } from "../memory/memory-retrieval.js";
 import type { ProcessJobsProtectionPosture } from "../process-jobs/process-jobs-protection.js";
 
 type ConfiguredMemory = Awaited<ReturnType<typeof createConfiguredMemory>>;
@@ -118,13 +119,9 @@ export function ensureSharedMemoryRetrieval(
   store: Awaited<ReturnType<typeof createConfiguredMemory>>,
 ): MemoryRetrievalService | undefined {
   if (controller.sharedMemoryRetrieval !== undefined) return controller.sharedMemoryRetrieval;
-  if (coreConfig.memory === undefined || !isSharedRecallStore(store)) return undefined;
-  controller.sharedMemoryRetrieval = new MemoryRetrievalService(store, {
-    maxBytes: coreConfig.memory.maxBytes,
-    source: "memory-bujo",
-    profileEnabled: coreConfig.memory.mode === "bujo" && coreConfig.memory.profile?.enabled === true,
-    intentExpiry: coreConfig.memory.mode === "bujo" && coreConfig.memory.recall?.intentExpiry === true,
-  });
+  const retrieval = configuredMemoryForHarness(coreConfig, store);
+  if (!(retrieval instanceof MemoryRetrievalService)) return undefined;
+  controller.sharedMemoryRetrieval = retrieval;
   return controller.sharedMemoryRetrieval;
 }
 

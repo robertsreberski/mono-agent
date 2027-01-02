@@ -1376,6 +1376,51 @@
               ],
               "type": "boolean",
               "default": false
+            },
+            "filter": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "model": {
+                  "description": "Optional BuJo-only automatic recall selector, off when the filter block is absent. Eligible owner messages send up to 12 recalled lines, the current message and the previous exchange (when known) to this model's provider. It adds about 1–2 seconds and can pick up to three lines or none. Timeout, invalid output or provider failure uses the existing score-only selection; no model fallback. Explicit MemoryRecall is unchanged.",
+                  "examples": [
+                    "openai-codex:gpt-5.6-terra"
+                  ],
+                  "type": "string",
+                  "minLength": 1
+                },
+                "effort": {
+                  "description": "Reasoning effort for the optional automatic recall selector. Defaults to none to avoid a slow provider default.",
+                  "examples": [
+                    "none"
+                  ],
+                  "type": "string",
+                  "default": "none",
+                  "enum": [
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra"
+                  ]
+                },
+                "timeoutMs": {
+                  "description": "Hard recall-selection deadline in milliseconds (1–10000). Defaults to 3000; failure or timeout uses score-only automatic recall.",
+                  "examples": [
+                    3000
+                  ],
+                  "type": "integer",
+                  "default": 3000,
+                  "minimum": 1,
+                  "maximum": 10000
+                }
+              },
+              "required": [
+                "model"
+              ]
             }
           }
         },
@@ -1696,6 +1741,33 @@
                     "const": true
                   }
                 }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "const": "bujo"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "recall"
+            ],
+            "properties": {
+              "recall": {
+                "properties": {
+                  "filter": {}
+                },
+                "required": [
+                  "filter"
+                ]
               }
             }
           },

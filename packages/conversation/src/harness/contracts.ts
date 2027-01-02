@@ -396,6 +396,8 @@ export interface ConversationHarnessOptions {
    */
   readonly runtimeForModel?: (model: RuntimeModelReference) => MonoRuntimeLike;
   readonly memory?: MemoryStore;
+  /** Host opt-in to supply the bounded previous exchange to automatic memory selection. */
+  readonly memoryRecallFilter?: true;
   readonly memoryWriteMode?: MemoryWriteMode;
   /** Disable automatic capture admission for host-identified cron turns only. */
   readonly memoryCaptureCron?: boolean;

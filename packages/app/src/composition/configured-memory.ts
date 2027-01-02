@@ -1,13 +1,14 @@
 import { normalizeOptionalString } from "@mono-agent/contracts";
 import type { MemoryStore } from "@mono-agent/contracts";
 import { assertNoRetiredMonoAgentConfig } from "@mono-agent/config";
-import type { MonoAgentConfig } from "@mono-agent/config";
+import type { EffortLevel, MonoAgentConfig } from "@mono-agent/config";
 import type { LlmComplete, LlmCompleteOptions } from "@mono-agent/memory/bujo";
 import { isProviderAuthFailureText } from "@mono-agent/turn/ai";
 import { createMonoRuntime } from "@mono-agent/turn/host";
 import { modelReferenceKey, parseMonoRuntimeModelReference, runtimeOptionsForLocalProvider } from "@mono-agent/turn/host/config";
 import type { MonoRuntimeLike, RuntimeModelReference, RuntimeResult, RuntimeRunOptions } from "@mono-agent/turn/host/types";
 
+import type { MemoryRecallFilterOptions } from "../memory/memory-recall-filter.js";
 import { textFromMemoryRuntimeResult } from "../memory/memory-llm-result.js";
 import { isSharedRecallStore, MemoryRetrievalService } from "../memory/memory-retrieval.js";
 import type { ProcessJobsProtectionPosture } from "../process-jobs/process-jobs-protection.js";
@@ -25,6 +26,7 @@ type MemorySearchModule = typeof import("@mono-agent/memory/search");
 
 let memoryBujoModule: MemoryBujoModule | undefined;
 let memorySearchModule: MemorySearchModule | undefined;
+const recallFilters = new WeakMap<MemoryStore, MemoryRecallFilterOptions>();
 
 const loadMemoryBujoModule = async (): Promise<MemoryBujoModule> =>
   (memoryBujoModule ??= await import("@mono-agent/memory/bujo"));
@@ -38,11 +40,13 @@ export function configuredMemoryForHarness(
   if (memory instanceof MemoryRetrievalService || config.memory === undefined || !isSharedRecallStore(memory)) {
     return memory;
   }
+  const filter = recallFilters.get(memory);
   return new MemoryRetrievalService(memory, {
     maxBytes: config.memory.maxBytes,
     source: "memory-bujo",
     profileEnabled: config.memory.mode === "bujo" && config.memory.profile?.enabled === true,
     intentExpiry: config.memory.mode === "bujo" && config.memory.recall?.intentExpiry === true,
+    ...(filter === undefined ? {} : { filter }),
   });
 }
 
@@ -101,6 +105,11 @@ export async function createConfiguredMemoryInternal(
   const bujo = await loadMemoryBujoModule();
   if (config.memory.capture !== undefined && (mode !== "bujo" || config.memory.writeMode !== "capture")) {
     throw new Error("memory.capture requires BuJo mode and capture writeMode.");
+  }
+
+  const filter = config.memory.recall?.filter;
+  if (filter !== undefined && mode !== "bujo") {
+    throw new Error("memory.recall.filter requires BuJo mode.");
   }
 
   if (mode === "lite") {
@@ -218,18 +227,50 @@ export async function createConfiguredMemoryInternal(
         ? classifier : llm).complete(prompt, options);
     },
   };
+  const filterLlm = filter === undefined ? undefined : configuredRecallFilterLlm(config, filter,
+    deps.memoryRuntime, recording, llmConfig.provider !== "agent-host" || llmConfig.trace !== false);
   const { focus, only } = config.memory.capture ?? {};
-  return bujo.createBujoMemoryStore({
+  const { filter: _filter, ...storeRecall } = config.memory.recall ?? {};
+  const store = await bujo.createBujoMemoryStore({
     root,
     tier: "bujo",
     embeddings,
     dim,
     ...(maxBytes !== undefined && { maxBytes }),
     llm: captureLlm,
-    ...(config.memory.recall === undefined ? {} : { recall: config.memory.recall }),
+    ...(config.memory.recall === undefined ? {} : { recall: storeRecall }),
     ...(deps.clock === undefined ? {} : { clock: deps.clock }),
     ...(config.memory.capture === undefined ? {} : { capture: { ...(focus === undefined ? {} : { focus }), ...(only === undefined ? {} : { only }), ...(config.memory.capture.intentLifecycle === undefined ? {} : { intentLifecycle: config.memory.capture.intentLifecycle }) } }),
     ...(deps.logger !== undefined && { logger: deps.logger }),
+  });
+  if (filter !== undefined && filterLlm !== undefined) recallFilters.set(store, { llm: filterLlm, timeoutMs: filter.timeoutMs });
+  return store;
+}
+
+function configuredRecallFilterLlm(
+  config: MonoAgentConfig,
+  filter: { readonly model: string; readonly effort: EffortLevel },
+  runtime: MonoRuntimeLike | undefined,
+  recording: RecorderCompositionDeps | undefined,
+  trace: boolean,
+): LlmComplete {
+  const model = parseMonoRuntimeModelReference(filter.model);
+  const transport = config.providers?.piNative?.transport;
+  return createAgentHostMemoryLlm({
+    // Like operator curation, this is a tool-less, sessionless completion. It
+    // receives only the prepared snapshot, no store callbacks, root lease or
+    // job authority. An abort-ignoring provider cannot retain durable ownership.
+    runtime: runtime ?? createMonoRuntime(runtimeHostOptionsForConfig(config)),
+    model,
+    cwd: config.runtime.workspace,
+    selectionEffort: filter.effort,
+    runtimeOptions: {
+      ...runtimeOptionsForLocalProvider(model, config.providers?.local),
+      ...(transport === undefined ? {} : { piTransport: transport }),
+      piMaxRetries: 0,
+      compaction: { enabled: false },
+    },
+    ...(trace && recording !== undefined ? { recording: { deps: recording } } : {}),
   });
 }
 
@@ -348,6 +389,8 @@ function createAgentHostMemoryLlm(options: {
   readonly cwd: string;
   readonly runtimeOptions?: StaticRuntimeOptions;
   readonly timeoutMs?: number;
+  /** Interactive selection owns its deadline and never records input or provider text. */
+  readonly selectionEffort?: EffortLevel;
   /**
    * When set, each `complete()` is recorded as one run through the shared
    * local JSONL pipeline. The per-call `label` (e.g. "capture:extract")
@@ -371,7 +414,8 @@ function createAgentHostMemoryLlm(options: {
       // runtime reports `cancelled` — without this flag the failure is mislabeled as a generic
       // "run was cancelled", which is exactly what made a 10-day memory outage hard to diagnose.
       let timedOut = false;
-      const timer = setTimeout(() => {
+      const selection = options.selectionEffort !== undefined;
+      const timer = selection ? undefined : setTimeout(() => {
         if (ctrl.signal.aborted) return;
         timedOut = true;
         ctrl.abort();
@@ -383,7 +427,7 @@ function createAgentHostMemoryLlm(options: {
           : composeRunRecorder(options.recording.deps, {
               runId: createMemoryRunId(opts?.label),
               conversationId: memoryConversationId(options.recording.baseConversationId, opts?.label),
-              userInput: prompt,
+              ...(selection ? {} : { userInput: prompt }),
               systemPrompt: MEMORY_LLM_SYSTEM_PROMPT,
               runKind: "memory",
               source: "memory",
@@ -394,7 +438,8 @@ function createAgentHostMemoryLlm(options: {
         await safeRecorderCall(() => recorder?.start?.());
         let result: RuntimeResult;
         try {
-          result = await options.runtime.run(MEMORY_LLM_SYSTEM_PROMPT, {
+          if (selection) ctrl.signal.throwIfAborted();
+          const run = options.runtime.run(MEMORY_LLM_SYSTEM_PROMPT, {
             ...options.runtimeOptions,
             model: options.model,
             messages: [{ role: "user", content: prompt }],
@@ -408,12 +453,15 @@ function createAgentHostMemoryLlm(options: {
             disallowedTools: [],
             mcpServers: {},
             ...(opts?.outputSchema === undefined ? {} : { outputSchema: opts.outputSchema }),
-            ...(recorder === undefined ? {} : { onEvent: (event) => { recorder.onEvent(event); } }),
+            ...(options.selectionEffort === undefined ? {} : { effort: options.selectionEffort }),
+            ...(recorder === undefined || selection ? {} : { onEvent: (event) => { recorder.onEvent(event); } }),
           } satisfies RuntimeRunOptions);
+          result = selection ? await untilSelectionAbort(run, ctrl.signal) : await run;
         } catch (error) {
           // `runtime.run` itself threw (e.g. the abort/timeout above) — record the
           // failure, then surface a timeout distinctly from an external abort.
-          await safeRecorderCall(() => recorder?.fail(error));
+          await safeRecorderCall(() => !selection ? recorder?.fail(error)
+            : ctrl.signal.aborted ? recorder?.finish({ cancelled: true }) : recorder?.fail(new Error("memory_recall_filter_failed")));
           if (timedOut) {
             throw new Error(`agent-host memory LLM timed out after ${timeoutMs}ms (provider too slow or unavailable).`);
           }
@@ -421,7 +469,13 @@ function createAgentHostMemoryLlm(options: {
         }
         // Record with the real outcome BEFORE textFromMemoryRuntimeResult, which throws
         // on failureKind/error; recorder.finish() classifies failed/succeeded/cancelled itself.
-        await safeRecorderCall(() => recorder?.finish(result));
+        await safeRecorderCall(() => recorder?.finish(selection ? {
+          model: referenceOf(options.model),
+          effort: options.selectionEffort,
+          ...(result.durationMs === undefined ? {} : { durationMs: result.durationMs }),
+          ...(result.cancelled ? { cancelled: true } : {}),
+          ...(result.error || result.failureKind ? { error: "memory_recall_filter_failed" } : {}),
+        } : result));
         return textFromMemoryRuntimeResult(result, {
           timedOut,
           timeoutMs,
@@ -434,6 +488,18 @@ function createAgentHostMemoryLlm(options: {
       }
     },
   };
+}
+
+/** Settle the memory-run artifact even if an aborted provider never returns. */
+async function untilSelectionAbort(run: Promise<RuntimeResult>, signal: AbortSignal): Promise<RuntimeResult> {
+  let onAbort: () => void = () => {};
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new Error("memory_recall_filter_aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try { return await Promise.race([cancelled, run]); }
+  finally { signal.removeEventListener("abort", onAbort); }
 }
 
 /**

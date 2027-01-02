@@ -80,8 +80,19 @@ export interface MemoryLoadOptions {
   readonly retainedContext?: boolean;
   /** Host-confirmed one-shot invocation; never replaces the shared provider epoch. */
   readonly isolated?: boolean;
+  /** Opt-in, host-only input for automatic recall selection. Never supplied by a tool or a client. */
+  readonly recallFilter?: {
+    readonly abortSignal: AbortSignal;
+    /** Current owner message before expansion, at most 1,000 characters. */
+    readonly message: string;
+    /** Last 300 characters of the preceding user message, when already known. */
+    readonly previousUser?: string;
+    /** First 500 characters of its answer, when already known. */
+    readonly previousAssistant?: string;
+  };
   /** Closed, content-free degradation diagnostic; no exception text crosses this hook. */
-  readonly onWarning?: (code: "memory_recall_unavailable" | "memory_profile_unavailable") => void;
+  readonly onWarning?: (code: "memory_recall_unavailable" | "memory_profile_unavailable"
+    | "memory_recall_filter_timeout" | "memory_recall_filter_failed" | "memory_recall_filter_invalid_answer") => void;
 }
 
 export interface MemoryStore {

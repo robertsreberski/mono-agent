@@ -73,6 +73,7 @@ Core precedence: `mono-agent.config.json` > built-in defaults. Adapter-owned env
 | `memory.validate` | cli | `mono-agent validate [--consumer] [--config]` | — | [Validation & CLI](/memory/validation-and-cli/) | — |
 | `memory.write-mode` | config | `memory.writeMode` | — | [Capture & recall](/memory/capture-and-recall/) | — |
 | `memory.per-turn-capture` | config | `memory.writeMode: "capture"` (requires `memory.mode: "bujo"`) | — | [Capture & recall](/memory/capture-and-recall/) | [Telegram BuJo assistant](/playbooks/telegram-personal-assistant-bujo/) |
+| `memory.recall-filter` | config | `memory.recall.filter.{model,effort,timeoutMs}` (BuJo only, off by default) | — | [Automatic recall filter](/memory/capture-and-recall/#optional-model-filter-for-automatic-recall) | — |
 | `memory.recall-tool` | config | `memory.recallTool.enabled` | — | [Capture & recall](/memory/capture-and-recall/) | [Telegram BuJo assistant](/playbooks/telegram-personal-assistant-bujo/) |
 | `memory.journal-browse` | config + auto | Shared `memory.recallTool.enabled`; local Lite/Journal/BuJo capability; policy-gated `MemoryJournal`; no new key | — | [Capture & recall](/memory/capture-and-recall/#the-memoryjournal-chronological-tool) | — |
 | `memory.remember-tool` | config | `memory.rememberTool.enabled`; allowlist-gated `Remember`; bujo backend only | — | [Capture & recall](/memory/capture-and-recall/) | — |

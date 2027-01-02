@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentResponder, AgentResponse } from "@mono-agent/contracts";
 import { bindProcessJobWakeContextToResponder, consumeSilentProcessJobWake, processJobWakeContextForRequest, runWithProcessJobWakeContext } from "../process-jobs/process-jobs-context.js";
 import { MemoryRetrievalService, type SharedRecallStore } from "../memory/memory-retrieval.js";
@@ -87,6 +87,22 @@ describe("exact process-job wake silence", () => {
       { capture: "human-turn", automatic: true },
     ]);
     expect(await memory.recallForTurn("turn-2", "Morgan likes tea")).toEqual([hit]);
+  });
+
+  it("never calls the optional filter on a bound host wake", async () => {
+    const complete = vi.fn(async () => '{"pick":[1]}');
+    const service = new MemoryRetrievalService({ load: async () => undefined, close: async () => {},
+      recall: async () => [{ score: 0.9, record: { id: "tile", text: "The kiln shelf uses firebrick." } }],
+    }, { filter: { timeoutMs: 3000, llm: { id: "fake", complete } } });
+    const responder = bindProcessJobWakeContextToResponder({ respond: async (input) => {
+      expect(await service.load(input.conversationId, input.text, { ownerTurn: true, turnId: "wake" })).toBeUndefined();
+      return { text: "Wake received." };
+    } });
+    const key = "process-job:filter-wake";
+    await runWithProcessJobWakeContext({ jobId: "filter-wake", chainDepth: 1 }, async () => {
+      await responder.respond({ ...request(key), text: "Check the firebrick kiln shelf." }, stream);
+    }, key);
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it("ignores missing, stale, and mismatched delivery keys", async () => {

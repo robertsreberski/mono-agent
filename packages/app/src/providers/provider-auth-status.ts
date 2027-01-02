@@ -59,6 +59,14 @@ export async function collectUsedProviderReferences(
       // The capture model's shape is checked by config validation.
     }
   }
+  if (config.memory?.recall?.filter !== undefined) {
+    try {
+      const ref = parseMonoRuntimeModelReference(config.memory.recall.filter.model);
+      refs.push({ ref, usage: { kind: "memory_llm", model: modelReferenceKey(ref), label: "Recall filter model" } });
+    } catch {
+      // A malformed reference is reported by memory validation.
+    }
+  }
   for (const driver of drivers) {
     if (driver.id !== "cron" && driver.id !== "webhook") continue;
     let loaded: unknown;

@@ -228,7 +228,11 @@ export interface MonoAgentConfigJson extends SettingsJson {
     readonly embeddings?: MonoAgentMemoryEmbeddingsJson;
     readonly llm?: MonoAgentMemoryLlmJson;
     readonly recallTool?: { readonly enabled?: boolean };
-    readonly recall?: { readonly intentExpiry?: boolean; readonly recency?: boolean };
+    readonly recall?: {
+      readonly intentExpiry?: boolean;
+      readonly recency?: boolean;
+      readonly filter?: { readonly model: string; readonly effort?: string; readonly timeoutMs?: number };
+    };
     readonly profile?: { readonly enabled?: boolean };
     readonly rememberTool?: { readonly enabled?: boolean };
     readonly consolidation?: MonoAgentMemoryConsolidationJson;

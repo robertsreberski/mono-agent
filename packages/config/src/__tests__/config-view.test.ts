@@ -98,6 +98,19 @@ describe("buildMonoAgentConfigView", () => {
       "memory.capture.reconcileModel")).toMatchObject({ value: "openai-codex:gpt-5.6-terra", source: "json" });
   });
 
+  it("shows the configured recall model and the provenance of its limits", () => {
+    const memory = { mode: "bujo" as const, path: "/repo/memory",
+      embeddings: { provider: "ollama" as const, model: "nomic-embed-text" },
+      llm: { provider: "ollama" as const, model: "gemma4:4b" } };
+    expect(buildView({ memory }).flatMap((section) => section.fields).some(({ id }) => id.startsWith("memory.recall.filter.")))
+      .toBe(false);
+    const model = "openai-codex:gpt-5.6-terra";
+    const sections = buildView({ memory: { ...memory, recall: { filter: { model, effort: "low" } } } });
+    expect(field(sections, "memory.recall.filter.model")).toMatchObject({ value: model, source: "json" });
+    expect(field(sections, "memory.recall.filter.effort")).toMatchObject({ value: "low", source: "json" });
+    expect(field(sections, "memory.recall.filter.timeoutMs")).toMatchObject({ value: "3000", source: "default" });
+  });
+
   it("flags an inline core secret with a usable apiKeyEnv reference", () => {
     const sections = buildView({
       memory: {
