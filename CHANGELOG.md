@@ -14,8 +14,10 @@
   light and dark. `.tabs`, `.stepper` and `.quiz` work without any script
   from the agent, by pointer and keyboard; without script and in the PDF
   export every panel, step and answer shows in order; `data-kit="off"` opts a
-  widget out. Plain elements keep the browser's look outside `.doc`, and
-  whole documents are unchanged.
+  widget out. Every fragment gets the kit's base (font, spacing between
+  blocks on `body`, tables, buttons and other controls); only the long-form
+  defaults for `blockquote`, `code`/`pre`/`kbd`, `hr`, lists and captioned
+  figures are limited to `.doc`. Whole documents are unchanged.
 - Rewrite the `mono-agent-visuals` guide (bundle `2.6.0`, only this guide
   changes) as a core `SKILL.md` for choosing the form, planning, page rules,
   the kit and a check before sending, plus five reference files read on

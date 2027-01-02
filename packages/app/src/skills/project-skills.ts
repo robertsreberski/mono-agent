@@ -141,7 +141,7 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | Class | Use | Markup |
 |---|---|---|
 | \`.doc\` | long page: 16px text, readable lines, heading sizes | \`<article class="doc">\` with \`h1\`, \`section\`s and \`h2\` |
-| plain elements | \`h4\` label above a figure; inside \`.doc\` also \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists, \`figure > figcaption\` | write them plainly; outside \`.doc\` they keep the browser's look |
+| plain elements | \`h4\` label above a figure; inside \`.doc\` also \`blockquote\`, \`code\`, \`pre\`, \`kbd\`, \`hr\`, lists, \`figure > figcaption\` | write them plainly; outside \`.doc\` those long-form ones keep the browser's look, while text, tables and controls always get the kit's base |
 | \`.kicker\`, \`.lead\` | line above the title; the takeaway under it | \`<p class="kicker">\`, \`<p class="lead">\` |
 | \`.callout\` | takeaway, caveat or tip; tone with \`.good\`/\`.warn\`/\`.bad\` | \`<p class="callout"><b>Title</b>Text</p>\` |
 | \`.pull\` | one big number or statement | \`<p class="pull"><b>73%</b> of queries…</p>\` |
@@ -168,7 +168,7 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 | \`.kv\` | terms or key facts | \`<dl class="kv"><dt>Term</dt><dd>Meaning</dd>\` |
 | \`.seg\` | choice buttons; your script redraws | \`<div class="seg"><button aria-pressed="true">A</button>…\` |
 | controls | \`button\`, \`select\`, \`label > output\` + range, \`details\` | \`<label for="r">Rate <output>5%</output></label><input id="r" type="range">\` |
-| \`.tabs\` | switch between views; no script needed | \`<div class="tabs"><section data-tab="Monthly">…</section>…</div>\` |
+| \`.tabs\` | switch between views; no script needed; \`aria-label\` names the set | \`<div class="tabs"><section data-tab="Monthly">…</section>…</div>\` |
 | \`.stepper\` | one section at a time with Back and Next; no script | \`<div class="stepper"><section>…</section>…</div>\` |
 | \`.quiz\` | one recall question; no script | \`<div class="quiz"><p>Q</p><button>A</button><button data-right>B</button><p class="why">Why</p></div>\` |
 | \`.deck\` | slides; \`section.title\`, \`section.big\`; \`class="deck stepper"\` for one at a time | \`<div class="deck"><section><h2>Claim</h2>…</section>…</div>\` |
@@ -264,7 +264,7 @@ Every part of the example is a kit class; it has no CSS of its own.
   <button type="button" aria-pressed="false" data-release="1">0.43</button>
 </div>
 <ul class="bars" id="rows" style="--max:500" aria-live="polite"></ul>
-<p class="source">Median of the slowest 5% of requests, 7 days after each release.</p>
+<p class="source">p95 is the 95th percentile of request time, 7 days after each release.</p>
 <script>
   const names = ["/search", "/suggest", "/browse"], ms = [[462, 131, 118], [228, 126, 115]];
   const rows = document.getElementById("rows"), buttons = document.querySelectorAll("[data-release]");
