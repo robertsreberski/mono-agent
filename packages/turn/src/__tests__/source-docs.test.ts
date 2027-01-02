@@ -49,7 +49,7 @@ it("uses TS declarations instead of redundant JSDoc type syntax", () => {
 });
 
 it("keeps SearchProvider's complete source-only description once on its declaration", () => {
-  const file = join(sourceRoot, "tools/web/search-providers/registry.ts");
+  const file = join(sourceRoot, "tools/web/search-providers/contract.ts");
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
   const expected = [
     "Source-level provider contract. The chain owns relevance, fusion, deadlines,",
@@ -61,7 +61,9 @@ it("keeps SearchProvider's complete source-only description once on its declarat
     "metadata must never contain queries, bodies or credentials.",
     "search claims immediately before dispatch, via web-search-state; setup and",
     "failed responses are refunded by the chain. batchesQueries providers receive",
-    "options.queries in primary-first order; others receive sequential queries.",
+    "options.queryPlans in primary-first order; others receive one candidate.",
+    "Call recordQueries at dispatch with the supplied/shaped query text, never",
+    "provider-authored text. Do not record preflight, cooldown or readiness skips.",
     "An optional preflight may refuse the attempt before admission is constructed",
     "or the coordinator is touched (no quota claimed, no dispatch); it returns a",
     "failure object or nullish to proceed.",

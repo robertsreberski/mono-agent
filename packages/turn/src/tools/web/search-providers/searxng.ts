@@ -1,9 +1,10 @@
 // @ts-check
+import type { SearchProvider } from "./contract.js";
 import { claimWebSearchRequest } from "../web-search-state.js";
 import { requestSignal, readLimitedText, normalizedResult, collapseWhitespace, fetchFailure, parseRetryAfter } from "./shared.js";
 const SEARXNG_THROTTLE_REASON_RE = /captcha|too many requests|rate.?limit|suspend|blocked|denied/iu;
-export const searxngProvider: { name: string; batchesQueries: boolean; chainDeadlineMs: number; filterSupport: { language: string; timeRange: string; country: string; domains: string }; configure(input: any, selected: any): { error: string; value?: undefined } | { value: { endpoint: any }; error?: undefined }; eligibility: (config: any) => boolean; admission: (config: any) => { kind: string; key: any; processPolicy: string }; networkTargets: (config: any) => string[]; search: typeof searchSearxng } = {
-  name: "searxng", batchesQueries: false, chainDeadlineMs: 3000,
+export const searxngProvider: SearchProvider = {
+  name: "searxng", relevance: "ranked", batchesQueries: false, chainDeadlineMs: 3000,
   // domains: "unverified" — the operator text is forwarded verbatim, but the
   // endpoint is operator-owned and support for site: is a property of its
   // configured upstream engines, not of this adapter; only the client-side
@@ -60,6 +61,7 @@ async function searchSearxng(query: any, options: any): Promise<{ reason?: strin
   }
   try {
     claimWebSearchRequest(options.searchState, "searxng", options.callClaims);
+    options.recordQueries([query]);
     const response = await options.fetchImpl(url, {
       method: "POST",
       headers: {

@@ -51,7 +51,7 @@ it("keeps absent web diagnostics, retry hints and country mappings distinct", ()
   expect(parseRetryAfter(new Response())).toBeUndefined();
   expect(duckDuckGoRegion("ZZ", undefined)).toBeUndefined();
   expect(normalizeSearchCountry(undefined)).toHaveProperty("value", undefined);
-  expect(refreshCachedSearchEnvelope("invalid envelope", {}, "fictional query")).toBeNull();
+  expect(refreshCachedSearchEnvelope("invalid envelope", {})).toBeNull();
 });
 
 it("represents provider metadata absence without inventing values", () => {

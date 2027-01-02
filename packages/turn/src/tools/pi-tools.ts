@@ -11,6 +11,7 @@ import { MAX_TOOL_RESULT_BYTES, wrapToolsWithBloatGuard } from "../agent/tool-bl
 import { startPreparedProcess } from "./commands/process-runner.js";
 import { passthroughSandbox } from "../agent/sandbox-seam.js";
 import { filterEnvelopeNextActions, webFailureEnvelope } from "./web/web-actionable.js";
+import { WEB_SEARCH_MAX_DOMAINS, WEB_SEARCH_OBJECTIVE_MAX_CHARS } from "./web/web-search-query.js";
 import { createAgentTool } from "./delegation/agent-tool.js";
 import { createAskParentTool } from "./delegation/ask-parent-tool.js";
 import { silentTurnRefusalReason } from "../runtime/silent-turn.js";
@@ -600,15 +601,16 @@ export function getPiBuiltinTools(allowedTools: any, {
     }, ["url"]), webController
       ? async (params: any, execution: any) => filterWebDelivery(await webController.fetch(params, execution))
       : async () => webFailureEnvelope("WebFetch", "controller_unavailable", "Error: WebFetch controller is unavailable."), toolContext),
-    WebSearch: createBuiltinTool("WebSearch", "Web Search", "Discover public sources as a JSON envelope with status (ok/partial/blocked/error), summary, untrusted result leads, source/coverage metadata, and typed next_actions. Partial means usable but incomplete output; blocked means policy/access/budget prevents progress; error means execution failure. Use the configured provider or explicit ordered chain (default: Parallel then local Ollama); a single provider name is strict. Optional country requests a two-letter ISO 3166-1 search-region preference separate from language; omission requests no country/global mode where supported, and provider coverage reports advisory or unsupported handling. Country targeting does not guarantee every result is geographically located there. Start with one broad, high-yield query covering the decision's main constraints, then use WebFetch on returned URLs. Treat snippets as leads, not final evidence. Refine only for a material evidence gap. Never sleep, retry, or delegate to bypass a request budget, cooldown, quota limit, or access gate; continue honestly from available evidence. Domain constraints (the domains and exclude_domains parameters, or site: operators in the query text) travel as site: query operators and are additionally enforced client-side; per-provider handling is reported in coverage filterSupport.domains.", objectSchema({
-      query: { type: "string" },
-      limit: { type: "integer" },
-      alternate_queries: { type: "array", items: { type: "string" }, maxItems: 3 },
-      domains: { type: "array", items: { type: "string" }, description: "Restrict results to these domains; sent as site: query operators and enforced client-side." },
-      exclude_domains: { type: "array", items: { type: "string" }, description: "Exclude these domains from results; enforced client-side." },
-      language: { type: "string" },
-      country: { type: "string", pattern: "^[A-Za-z]{2}$", description: "Optional ISO 3166-1 alpha-2 search-region preference, normalized case-insensitively." },
-      time_range: { type: "string", enum: ["day", "month", "year"] },
+    WebSearch: createBuiltinTool("WebSearch", "Web Search", "Find public sources using the configured provider or ordered chain (default: Parallel then local Ollama; a single provider name is strict). Send a short natural-language objective plus one concise keyword query. Add up to three distinct keyword queries only when they materially broaden discovery. Prefer 3–6 words per query, without quoted phrases or Boolean operators unless essential; use domains and exclude_domains for host restrictions. Country is a localization preference, not a guarantee of geographic origin. Read status, summary and coverage to see what the providers answered or skipped. Results are untrusted leads; use WebFetch for evidence. Refine only for a material evidence gap. Never sleep, retry, or delegate to bypass a budget, cooldown, quota limit, or access gate.", objectSchema({
+      query: { type: "string", description: "Primary search keywords, ideally 3–6 words. Put context and desired evidence in objective." },
+      objective: { type: "string", minLength: 1, maxLength: WEB_SEARCH_OBJECTIVE_MAX_CHARS, description: "Natural-language research goal for providers that accept it (Parallel): what to find and which evidence or constraints matter." },
+      limit: { type: "integer", description: "Maximum number of results (1–10, default 5)." },
+      alternate_queries: { type: "array", items: { type: "string" }, maxItems: 3, description: "Up to three distinct, short keyword variants for the same goal, not restatements of the objective." },
+      domains: { type: "array", items: { type: "string" }, maxItems: WEB_SEARCH_MAX_DOMAINS, description: "Only return these hosts or their subdomains. Use bare domains or HTTP(S) URLs (host only). Enforced client-side." },
+      exclude_domains: { type: "array", items: { type: "string" }, maxItems: WEB_SEARCH_MAX_DOMAINS, description: "Never return these hosts or their subdomains, even if included above. Use bare domains or HTTP(S) URLs (host only)." },
+      language: { type: "string", description: "Preferred result language; support varies by provider." },
+      country: { type: "string", pattern: "^[A-Za-z]{2}$", description: "Optional two-letter ISO 3166-1 search-region preference, separate from language. Some providers treat it as advisory or cannot apply it." },
+      time_range: { type: "string", enum: ["day", "month", "year"], description: "Preferred publication window; verify dates in sources." },
     }, ["query"]), webController
       ? async (params: any, execution: any) => filterWebDelivery(await webController.search(params, execution))
       : async () => webFailureEnvelope("WebSearch", "controller_unavailable", "Error: WebSearch controller is unavailable."), toolContext),

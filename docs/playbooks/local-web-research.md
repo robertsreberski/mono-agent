@@ -359,8 +359,8 @@ interactions.
 
 ## Researcher instructions
 
-Start with one broad, high-yield query covering the decision's main constraints.
-Treat snippets as leads, then fetch the strongest sources and request bounded
+Start with one concise keyword query. Put the research goal and evidence
+constraints in `objective` when using Parallel. Treat snippets as leads, then fetch the strongest sources and request bounded
 line slices for long documents. Supply alternates only for a material evidence
 gap. Never sleep, repeat the same search, or spawn another worker to evade a
 cooldown, quota, or run budget; continue from available evidence and state the

@@ -1552,17 +1552,15 @@ contract package for this boundary.
 endpoint, and deterministic public fallbacks. Strict backends do not fall
 through; ordered arrays provide fallback. The default is Parallel → local Ollama.
 Keyless is opt-in, and `auto` was removed. Hosted Ollama bearer credentials are accepted only for the
-exact official origin. Search canonicalizes and deduplicates results, trying
-supplied alternate queries only if the primary has no relevant results. Codex
-subscription search preserves a 10% allowance reserve. An optional host-injected
-coordinator shares admission and cooldowns across processes. Parallel batches
-primary/alternate queries once and supports optional remote WebFetch extraction.
-WebSearch calls may request a case-insensitive ISO 3166-1 alpha-2 `country`
-localization preference. Omission requests no country/global mode where the
-provider supports one, without claiming IP-neutral ranking. Parallel treats it
-as advisory; DuckDuckGo applies its documented region token for local search. Providers without a reviewed per-call transport
-are skipped before dispatch and budget instead of silently ignoring it. Country
-is separate from language and does not guarantee the location of each result.
+exact official origin. `WebSearch` accepts an optional natural-language
+`objective` for Parallel, which batches short keyword queries in one call.
+Ranked results are not vetoed by a snippet mismatch, and host restrictions
+apply across providers. An optional host-injected coordinator shares admission
+and cooldowns across processes. Prefer `["parallel", "codex"]` when the host
+already has a ChatGPT sign-in; Codex preserves a 10% allowance reserve. Both
+Parallel and Codex accept an advisory `country` preference. DuckDuckGo applies
+its documented region token; unsupported providers skip before dispatch or
+budget. Country is separate from language and does not guarantee result location.
 `fetch.provider` defaults to local; Parallel cannot serve raw/header/browser
 options and reports `include_links` as an unsupported parameter. See the
 web-research guide for privacy and chain behavior. `WebFetch`

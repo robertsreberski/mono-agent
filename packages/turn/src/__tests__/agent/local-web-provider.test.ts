@@ -89,7 +89,7 @@ describe("native local search", () => {
   });
   it("advances to the next backend when the local provider is throttled", async () => {
     const unregister = registerSearchProvider({
-      name: "test-fallback", batchesQueries: false,
+      name: "test-fallback", batchesQueries: false, relevance: "ranked",
       filterSupport: { language: "advisory", timeRange: "advisory", country: "advisory" } as any,
       configure: () => ({ value: {} }),
       eligibility: () => true,
@@ -97,6 +97,7 @@ describe("native local search", () => {
       networkTargets: () => [],
       search: async (query: any, options: any) => {
         claimWebSearchRequest(options.searchState, "test-fallback", options.callClaims);
+        options.recordQueries([query]);
         return { ok: true, backend: "test-fallback", actualQuery: query, results: [{ url: target, title: "Mono agent evidence from test fallback", snippet: "Mono agent native evidence", backend: "test-fallback" }] };
       },
     });
@@ -111,7 +112,7 @@ describe("native local search", () => {
   });
   it("still runs alternate queries after a terminal local refusal", async () => {
     const unregister = registerSearchProvider({
-      name: "test-alternate", batchesQueries: false,
+      name: "test-alternate", batchesQueries: false, relevance: "ranked",
       filterSupport: { language: "advisory", timeRange: "advisory", country: "advisory" } as any,
       configure: () => ({ value: {} }),
       eligibility: () => true,
@@ -119,6 +120,7 @@ describe("native local search", () => {
       networkTargets: () => [],
       search: async (query: any, options: any) => {
         claimWebSearchRequest(options.searchState, "test-alternate", options.callClaims);
+        options.recordQueries([query]);
         if (query === "mono agent") return { ok: true, backend: "test-alternate", actualQuery: query, results: [] };
         return { ok: true, backend: "test-alternate", actualQuery: query, results: [{ url: target, title: "Another mono agent evidence query from test alternate", snippet: "Another mono agent evidence snippet", backend: "test-alternate" }] };
       },
@@ -179,7 +181,8 @@ describe("native local search", () => {
   it("reports irrelevant results without spending the dispatch ceiling", async () => {
     const fetchImpl: any = vi.fn(async (url: any) => response(new URL(url).pathname === "/robots.txt" ? robots : engineHtml("duckduckgo").replaceAll("Mono agent", "Different material").replaceAll("Mono", "Different")));
     const result = await performWebSearch({ query: "uniqueunmatchedterm", domains: ["example.com"] }, searchOptions({ fetchImpl, searchConfig: { backend: "local", maxRequestsPerRun: 1 } }));
-    expect(result.outcome).toMatchObject({ code: "backend_unavailable", requestsUsed: 1, dispatchesUsed: 2 });
+    expect(result.outcome).toMatchObject({ code: "no_results", requestsUsed: 1, dispatchesUsed: 2,
+      providerAttempts: [{ backend: "local", code: "no_relevant_results", disposition: "answered" }] });
   });
   it("makes coordinator failure fatal and never dispatches uncoordinated", async () => {
     const options: any = searchOptions({ coordinator: { acquire: async () => { throw Object.assign(new Error("unsafe"), { code: "coordination_unavailable" }); } } });

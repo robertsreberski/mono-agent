@@ -1,9 +1,10 @@
 // @ts-check
+import type { SearchProvider } from "./contract.js";
 import { isIP } from "node:net";
 import { claimWebSearchRequest, countWebSearchDispatch } from "../web-search-state.js";
 import { requestSignal, readLimitedText, normalizedResult, ollamaFetchFailure, parseRetryAfter } from "./shared.js";
-export const ollamaProvider: { name: string; batchesQueries: boolean; filterSupport: { language: string; timeRange: string; country: string; domains: string }; configure(input: any, selected: any): { error: string; code?: undefined; value?: undefined } | { error: string; code: string; value?: undefined } | { value: { apiKeyEnv?: any; apiKey?: any; baseUrl: any; trustPublicUrl: boolean }; error?: undefined; code?: undefined } | { value: { ollama: { apiKeyEnv?: any; apiKey?: any; baseUrl: any; trustPublicUrl: boolean } } }; eligibility: (config: any) => boolean; admission: (config: any) => { kind: string; key: any; processPolicy: string }; networkTargets: (config: any) => any[]; search: typeof searchOllama } = {
-  name: "ollama", batchesQueries: false,
+export const ollamaProvider: SearchProvider = {
+  name: "ollama", relevance: "ranked", batchesQueries: false,
   // domains: "unverified" — Ollama's web_search API documents only a raw query
   // string with no operator syntax, so the site: text is still sent but only
   // the client-side domain filter can be relied on.
@@ -36,6 +37,7 @@ async function searchOllama(query: any, options: any): Promise<{ code: string; r
     try {
       if (index === 0) claimWebSearchRequest(options.searchState, "ollama", options.callClaims);
       else countWebSearchDispatch(options.searchState, "ollama");
+      options.recordQueries([query]);
       const response = await options.fetchImpl(url, {
         method: "POST",
         headers: {

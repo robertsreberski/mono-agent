@@ -149,15 +149,10 @@ export async function keylessHtmlSearch(spec: any, options: any): Promise<{ ok: 
     // blocked. Without this second look the very first block still costs a full
     // round of requests against a backend we know is refusing them.
     if (backendInCooldown(spec.backend, spec.backend)) {
-      return {
-        ok: false,
-        backend: spec.backend,
-        message: `${spec.backend} skipped: cooling down after rate limiting.`,
-        retryable: true,
-        cooldown: true,
-      };
+      return processCooldownResult(spec.backend, processCooldownRemaining(spec.backend, spec.backend));
     }
     claimWebSearchRequest(options.searchState, spec.backend, options.callClaims);
+    options.recordQueries([spec.query]);
     const response = await options.fetchImpl(spec.url, {
       // "manual", not "error": these engines answer a throttled query with a
       // redirect to a captcha page, and "error" collapses that into an opaque

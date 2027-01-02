@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { performWebSearch, __resetWebSearchThrottleForTests } from "../../tools/web/web-search.js";
 import { registerSearchProvider, webSearchProviders } from "../../tools/web/search-providers/registry.js";
 import { claimWebSearchRequest } from "../../tools/web/web-search-state.js";
@@ -7,17 +7,40 @@ import { createToolContext } from "../../tools/shared/tool-context.js";
 const ctx: any = createToolContext();
 
 const cleanup: any[] = [];
+beforeEach(() => __resetWebSearchThrottleForTests({ minSpacingMs: 0 }));
 afterEach(() => { cleanup.splice(0).forEach((fn: any) => fn()); __resetWebSearchThrottleForTests(); });
 function register(name: any, search: any, overrides: any = {}) {
   cleanup.push(registerSearchProvider({
     name, configure: () => ({ value: {} }), eligibility: () => true,
     admission: () => ({ kind: name, key: name, processPolicy: "endpoint" }),
-    networkTargets: () => ["https://example.com"], batchesQueries: false,
+    networkTargets: () => ["https://example.com"], batchesQueries: false, relevance: "ranked",
     filterSupport: { language: "advisory", timeRange: "advisory", country: "unsupported" } as any, search,
     ...overrides,
   }));
 }
 describe("source-level search registry", () => {
+  it("keeps ranked results even when neither exact phrases nor keywords appear in their excerpts", async () => {
+    const search = vi.fn(async (_query, options) => {
+      claimWebSearchRequest(options.searchState, "test-ranked", options.callClaims);
+      return { ok: true, backend: "test-ranked", results: [{ url: "https://events.example/announcements", title: "September program", snippet: "See page seven" }] };
+    });
+    register("test-ranked", search, { relevance: "ranked" });
+    const result = await performWebSearch({ query: '"lantern workshop" OR "paper sculpture"' }, { ctx, searchConfig: { backend: "test-ranked" } });
+    expect(JSON.parse(result.text).results).toEqual([expect.objectContaining({ url: "https://events.example/announcements" })]);
+  });
+  it("checks alternate wording and OR branches in raw HTML, without accepting unrelated rows", async () => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      const query = new URL(String(url)).searchParams.get("q");
+      return new Response(query === 'museum opening hours' ? '<html></html>' : `
+        <div class="result"><a class="result__a" href="https://garden.example/program">Festival origami class</a></div>
+        <div class="result"><a class="result__a" href="https://garden.example/unrelated">Origami class</a></div>
+        <div class="result"><a class="result__a" href="https://garden.example/weather">Weather forecasts</a></div>`);
+    });
+    const result = await performWebSearch({ query: "museum opening hours", alternate_queries: ['festival ("lantern painting" OR "origami class")'] },
+      { ctx, searchConfig: { backend: "duckduckgo" }, fetchImpl });
+    expect(JSON.parse(result.text).results.map((entry: any) => entry.url)).toEqual(["https://garden.example/program"]);
+  });
+
   it("declares a domains filter mechanism for every registered provider", () => {
     expect(webSearchProviders.size).toBeGreaterThan(0);
     for (const provider of webSearchProviders.values()) {

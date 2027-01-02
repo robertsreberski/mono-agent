@@ -22,6 +22,13 @@
   more remain, instead of an error.
 - Send Telegram answers before their files and list failed uploads in a
   follow-up, split into multiple messages if needed.
+- Keep ranked `WebSearch` results even when snippets omit quoted terms. Add
+  an optional research `objective`, send short Parallel queries with domain
+  restrictions, and let signed-in Codex handle country preferences as a fallback
+  during anonymous Parallel lockouts. Keep host coordination bounded under
+  contention and distinguish empty answers from provider blocks. Preserve
+  multilingual terms and literal flags, reject malformed domain restrictions,
+  and keep cooldown retry guidance when another provider fails.
 - Let HTML visuals in the web console play their sound on an iPhone in silent
   mode, and keep the screen on with `navigator.wakeLock`. A page that starts
   Web Audio in a tap gets a silent media element in Safari alongside it,

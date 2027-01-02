@@ -9,6 +9,7 @@ import { performWebFetch, formatWebFetchDocument } from "./web-fetch.js";
 import { performWebSearch } from "./web-search.js";
 import { filterEnvelopeNextActions, normalizeWebResearchOptions, refreshCachedSearchEnvelope, webFailureEnvelope } from "./web-actionable.js";
 import { createWebSearchRunState, webSearchBudgetSnapshot } from "./web-search-state.js";
+import { INVALID_SEARCH_OBJECTIVE, normalizeSearchObjective } from "./web-search-query.js";
 import { normalizeSearchCountry } from "./web-search-country.js";
 
 const MAX_CACHE_ENTRIES = 64;
@@ -84,22 +85,24 @@ export function createWebToolController({
     }
   }
 
-  async function cachedSearch(key: string, query: any, execute: () => Promise<any>) {
+  async function cachedSearch(key: string, execute: () => Promise<any>) {
     if (closed) return closedResult("WebSearch");
     const cached = readSharedSearch(key);
-    if (cached) return withSearchCacheHit(cached, searchState, query);
+    if (cached) return withSearchCacheHit(cached, searchState);
     const active = searchInFlight.get(key);
     if (active) {
       const result = await active;
-      return result.error ? withCacheHit(result) : withSearchCacheHit(result, searchState, query);
+      return result.error ? withCacheHit(result) : withSearchCacheHit(result, searchState);
     }
     const task = Promise.resolve().then(execute);
     searchInFlight.set(key, task);
     try {
       const result = await task;
-      // Failures stay uncached; the backend cooldown in web-search.js is what
-      // stops a rate-limited engine from being hammered again.
-      if (!result.error) writeSharedSearch(key, cloneResult(result));
+      // A transiently unavailable fallback may have evidence on the next
+      // call. Don't freeze a degraded empty result for the full cache TTL.
+      if (!result.error && (result.outcome.code !== "no_results" || result.outcome.providerFailureCount === 0)) {
+        writeSharedSearch(key, cloneResult(result));
+      }
       return result;
     } finally {
       searchInFlight.delete(key);
@@ -115,7 +118,11 @@ export function createWebToolController({
       if (execution.signal?.aborted) return webFailureEnvelope("WebSearch", "aborted", "Error: WebSearch was aborted.");
       const normalizedCountry = normalizeSearchCountry(params.country);
       if (normalizedCountry.error) return webFailureEnvelope("WebSearch", "invalid_country", `Error: ${normalizedCountry.error}`);
-      const normalizedParams = { ...params };
+      const objective = normalizeSearchObjective(params.objective);
+      if (objective === null) return webFailureEnvelope("WebSearch", "invalid_objective", `Error: ${INVALID_SEARCH_OBJECTIVE}`);
+      // All normalized tool inputs, including the optional goal, identify the
+      // result: identical keywords can seek different evidence.
+      const normalizedParams = { ...params, objective };
       if (normalizedCountry.value) normalizedParams.country = normalizedCountry.value;
       else delete normalizedParams.country;
       // The key must pin the backend, the endpoint AND the network policy the
@@ -140,7 +147,7 @@ export function createWebToolController({
       const resolvedCtx = requireToolContext(ctx);
       const policy = resolveSandboxPolicy(resolvedCtx, sandboxPolicy);
       const key = stableKey({ params: normalizedParams, searchConfig: safeSearchCacheIdentity(searchConfig), policy, coordination: coordinator?.scope });
-      const result = await cachedSearch(key, normalizedParams.query, async () => performWebSearch(normalizedParams, {
+      const result = await cachedSearch(key, async () => performWebSearch(normalizedParams, {
         coordinator,
         searchConfig,
         sandboxPolicy: policy,
@@ -301,13 +308,14 @@ function withCacheHit(result: any) {
   };
 }
 
-function withSearchCacheHit(result: any, searchState: any, requestedQuery: any) {
+function withSearchCacheHit(result: any, searchState: any) {
   const cloned = withCacheHit(result);
   const budget = webSearchBudgetSnapshot(searchState, 0);
-  const refreshed = refreshCachedSearchEnvelope(cloned.text, budget, requestedQuery);
+  const refreshed = refreshCachedSearchEnvelope(cloned.text, budget);
   const text = refreshed ?? cloned.text;
   const resultCount = Number.isSafeInteger(cloned.outcome?.resultCount) ? cloned.outcome.resultCount : 0;
-  const retryInRun = budget.requestsRemaining > 0 && cloned.outcome?.searchStopped !== true;
+  const retryInRun = budget.requestsRemaining > 0 && budget.dispatchesRemaining > 0
+    && !(cloned.outcome?.backend === "local" && cloned.outcome?.searchStopped === true);
   const nextAction = resultCount > 0
     ? "fetch_existing_sources"
     : retryInRun ? "refine_query" : "use_available_evidence";
@@ -315,6 +323,8 @@ function withSearchCacheHit(result: any, searchState: any, requestedQuery: any) 
     retryAfterMs: _retryAfterMs,
     retryAt: _retryAt,
     retryAtMs: _retryAtMs,
+    actualQueriesTruncated: _actualQueriesTruncated,
+    queryRewritten: _queryRewritten,
     ...cachedOutcome
   } = cloned.outcome || {};
   return {
