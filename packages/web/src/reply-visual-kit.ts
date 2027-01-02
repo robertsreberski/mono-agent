@@ -116,31 +116,33 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 .timeline b, .timeline p { grid-column: 3; }
 .timeline b { font-weight: 600; }
 .timeline p { color: var(--text-soft); font-size: 12px; }
-:where(blockquote) { margin: 0; padding-left: 14px; border-left: 3px solid var(--line-strong); color: var(--text-soft); }
-:where(code, kbd, pre) { font-family: var(--font-mono); font-size: 0.875em; }
-:where(code) { padding: 1px 5px; background: var(--surface-subtle); border-radius: 5px; }
-:where(kbd) { padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 5px; }
-:where(pre) { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--surface-subtle); border-radius: var(--radius-sm); line-height: 1.5; }
-:where(pre code) { padding: 0; background: none; font-size: 1em; }
-:where(hr) { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--line); }
-:where(ul:not([class]), ol:not([class])) { margin: 0; padding-left: 1.3em; }
-:where(ul:not([class]), ol:not([class])) > :where(li + li) { margin-top: var(--space-1); }
-:where(figure:not([class]):has(> figcaption)) { display: flex; flex-direction: column; gap: var(--space-2); }
-:where(figcaption) { color: var(--text-muted); font-size: var(--text-sm); }
+/* Plain elements look like this only in a long page: elsewhere a fragment keeps the browser's defaults. */
+:where(.doc blockquote) { margin: 0; padding-left: 14px; border-left: 3px solid var(--line-strong); color: var(--text-soft); }
+:where(.doc :is(code, kbd, pre)) { font-family: var(--font-mono); font-size: 0.875em; }
+:where(.doc code) { padding: 1px 5px; background: var(--surface-subtle); border-radius: 5px; }
+:where(.doc kbd) { padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 5px; }
+:where(.doc pre) { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--surface-subtle); border-radius: var(--radius-sm); line-height: 1.5; }
+:where(.doc pre code) { padding: 0; background: none; font-size: 1em; }
+:where(.doc hr) { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--line); }
+:where(.doc :is(ul, ol):not([class])) { margin: 0; padding-left: 1.3em; }
+:where(.doc :is(ul, ol):not([class]) > li + li) { margin-top: var(--space-1); }
+:where(.doc figure:not([class]):has(> figcaption)) { display: flex; flex-direction: column; gap: var(--space-2); }
+:where(.doc figcaption) { color: var(--text-muted); font-size: var(--text-sm); }
 .doc { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-lg); line-height: 1.6; }
-.doc > :where(section), :is(.deck, .tabs, .stepper) > :where(section), .compare > * { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.doc > :where(section), .deck > :where(section), .compare > *, :is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))), .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section)))) > section, .tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel] { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .doc > * + :is(section, h2) { margin-top: var(--space-5); }
-:where(.doc, .doc > section, .deck > section, .tabs > section, .stepper > section, .compare > *) > :where(button, select) { align-self: flex-start; }
+:where(.doc, .doc > section, .deck > section, .compare > *, :is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))), .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section)))) > section, .tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel]) > :where(button, select) { align-self: flex-start; }
 .doc section > * + h3 { margin-top: var(--space-2); }
-:where(.doc, .deck, .tabs, .stepper, .compare, .split) :is(h1, h2, h3) { margin: 0; color: var(--text); font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; text-wrap: balance; }
-:where(.doc, .deck, .tabs, .stepper, .compare, .split) h1 { font-size: var(--text-2xl); }
-:where(.doc, .deck, .tabs, .stepper, .compare, .split) h2 { font-size: var(--text-xl); }
-:where(.doc, .deck, .tabs, .stepper, .compare, .split) h3 { font-size: var(--text-lg); }
+:where(.doc, .deck, .compare, .split, :is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))), .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section)))) > section, .tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel]) :is(h1, h2, h3) { margin: 0; color: var(--text); font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; text-wrap: balance; }
+:where(.doc, .deck, .compare, .split, :is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))), .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section)))) > section, .tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel]) h1 { font-size: var(--text-2xl); }
+:where(.doc, .deck, .compare, .split, :is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))), .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section)))) > section, .tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel]) h2 { font-size: var(--text-xl); }
+:where(.doc, .deck, .compare, .split, :is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))), .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section)))) > section, .tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel]) h3 { font-size: var(--text-lg); }
 .doc :is(p, h1, h2, h3, blockquote, ul:not([class]), ol:not([class])):not(.callout) { max-width: 68ch; }
+.doc p { text-wrap: pretty; }
 .kicker { color: var(--text-muted); font-size: var(--text-sm); font-weight: 600; line-height: 1.4; }
 .kicker + * { margin-top: calc(-1 * var(--space-1)); }
-.lead { color: var(--text-soft); font-size: var(--text-lg); line-height: 1.5; text-wrap: pretty; }
-.doc .lead, .deck .lead { font-size: var(--text-xl); line-height: 1.45; }
+.lead { color: var(--text-soft); font-size: var(--text-lg); line-height: 1.5; text-wrap: balance; }
+.doc .lead, .deck .lead { font-size: var(--text-xl); line-height: 1.45; text-wrap: balance; }
 .callout { padding: var(--space-3) var(--space-4); color: var(--text); background: color-mix(in srgb, var(--tone, var(--accent)) 11%, transparent); border-radius: var(--radius-sm); }
 .callout > b:first-child { display: block; color: var(--tone, var(--accent-strong)); }
 .pull { color: var(--text-soft); font-size: var(--text-lg); line-height: 1.45; }
@@ -225,40 +227,44 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 .bar, .bars li::after { transition: width 0.2s ease-out; }
 .spark { display: inline-block; width: 64px; height: 1.25em; vertical-align: -0.2em; overflow: visible; }
 .spark * { fill: none; stroke: var(--tone, var(--accent)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.units { --d: 14px; display: inline-block; width: calc(var(--n) * var(--d)); max-width: 100%; height: 10px; vertical-align: middle; background: linear-gradient(90deg, var(--tone, var(--accent)) calc(var(--on) * var(--d)), var(--line-strong) 0); mask: radial-gradient(circle closest-side, black 92%, transparent) 0 0 / var(--d) 10px repeat-x; }
+.units { display: inline-block; width: min(calc(var(--n) * 14px), 100%); height: 10px; vertical-align: middle; background: linear-gradient(90deg, var(--tone, var(--accent)) calc(var(--on) / var(--n) * 100%), var(--line-strong) 0); mask: radial-gradient(circle closest-side, black 92%, transparent) 0 0 / calc(100% / var(--n)) 100% repeat-x; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
-.tabs > section[data-tab] + section[data-tab], .stepper > section + section { margin-top: var(--space-5); }
-.tabs:not([data-kit]) > section[data-tab]::before { content: attr(data-tab); color: var(--text-soft); font-size: var(--text-sm); font-weight: 600; }
-:is(.tabs, .stepper)[data-kit] { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-4); }
-:is(.tabs, .stepper)[data-kit] > section { grid-area: 2 / 1; margin: 0; }
-.stepper[data-kit] > section { grid-row: 1; }
-:is(.tabs, .stepper)[data-kit] > [inert] { visibility: hidden; }
-.tabs > [role="tablist"] { display: flex; flex-wrap: wrap; column-gap: var(--space-5); border-bottom: 1px solid var(--line); }
-.tabs > [role="tablist"] > button { margin-bottom: -1px; padding: 0 2px; color: var(--text-soft); background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: var(--text-md); }
-.tabs > [role="tablist"] > [aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 650; }
-[data-kit-bar] { display: flex; align-items: center; gap: var(--space-3); color: var(--text-soft); font-size: var(--text-md); }
-[data-kit-bar] > [aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.quiz:has(> button[data-right]) { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
-.quiz:has(> button[data-right]) > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
-.quiz > [data-kit-picked] { border-color: var(--danger); background: var(--danger-soft); }
-.quiz[data-kit="done"] > [data-right] { border-color: var(--success); background: color-mix(in srgb, var(--success) 13%, transparent); }
-.quiz[data-kit="done"] > button::before { content: "\\2715"; content: "\\2715" / ""; margin-right: var(--space-2); color: var(--danger); font-weight: 700; }
-.quiz[data-kit="done"] > [data-right]::before { content: "\\2713"; content: "\\2713" / ""; color: var(--success); }
-.quiz[data-kit="done"] > button:not([data-kit-picked], [data-right])::before { content: none; }
-.quiz > [role="status"]:empty, .quiz > .why[hidden] { display: none; }
-.quiz > [role="status"] { font-weight: 650; }
-.quiz > .why { color: var(--text-soft); }
+/* Tabs, stepper and quiz: only on their exact markup, only on what the behaviour script owns, never with data-kit="off". */
+:is(.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))) > section, .stepper:not([data-kit]):has(> section + section):not(:has(> :not(section))) > section) + section { margin-top: var(--space-5); }
+.tabs:not([data-kit]):has(> section + section):not(:has(> :not(section[data-tab]:not([data-tab=""])))) > section::before { content: attr(data-tab); color: var(--text-soft); font-size: var(--text-sm); font-weight: 600; }
+:is(.tabs[data-kit="tabs"]:has(> [data-kit-tabs]), .stepper[data-kit="stepper"]:has(> [data-kit-bar])) { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-4); }
+.tabs[data-kit="tabs"] > [data-kit-panel] { grid-area: 2 / 1; }
+.stepper[data-kit="stepper"] > [data-kit-panel] { grid-area: 1 / 1; }
+:is(.tabs[data-kit="tabs"] > [data-kit-panel], .stepper[data-kit="stepper"] > [data-kit-panel])[inert] { visibility: hidden; }
+.tabs[data-kit="tabs"] > [data-kit-tabs] { display: flex; flex-wrap: wrap; column-gap: var(--space-5); border-bottom: 1px solid var(--line); }
+.tabs[data-kit="tabs"] > [data-kit-tabs] > button { margin-bottom: -1px; padding: 0 2px; color: var(--text-soft); background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: var(--text-md); }
+.tabs[data-kit="tabs"] > [data-kit-tabs] > [aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 650; }
+@media (pointer: coarse) { .tabs[data-kit="tabs"] > [data-kit-tabs] > button { min-width: 44px; } }
+.stepper[data-kit="stepper"] > [data-kit-bar] { display: flex; align-items: center; gap: var(--space-3); color: var(--text-soft); font-size: var(--text-md); }
+.stepper[data-kit="stepper"] > [data-kit-bar] > [aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.quiz:is(:not([data-kit]), [data-kit="quiz"]):has(> button[data-right]) { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.quiz:is(:not([data-kit]), [data-kit="quiz"]):has(> button[data-right]) > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
+.quiz:is(:not([data-kit]), [data-kit="quiz"]):has(> button[data-right]) > .why { color: var(--text-soft); }
+.quiz[data-kit="quiz"] > [data-kit-picked] { border-color: var(--danger); background: var(--danger-soft); }
+.quiz[data-kit="quiz"][data-kit-answered] > [data-right] { border-color: var(--success); background: color-mix(in srgb, var(--success) 13%, transparent); }
+.quiz[data-kit="quiz"][data-kit-answered] > :is([data-kit-picked], [data-right])::before { content: "\\2715"; content: "\\2715" / ""; margin-right: var(--space-2); color: var(--danger); font-weight: 700; }
+.quiz[data-kit="quiz"][data-kit-answered] > [data-right]::before { content: "\\2713"; content: "\\2713" / ""; color: var(--success); }
+.quiz[data-kit="quiz"] > [data-kit-result] { font-weight: 650; }
+.quiz[data-kit="quiz"] > [data-kit-result]:empty { display: none; }
 .deck { display: flex; flex-direction: column; gap: var(--space-4); font-size: var(--text-lg); line-height: 1.5; counter-reset: slide; }
-.deck > section { position: relative; aspect-ratio: 16 / 10; padding: var(--space-6) var(--space-6) var(--space-7); border: 1px solid var(--line); border-radius: var(--radius-md); counter-increment: slide; }
+.deck > section { position: relative; min-height: 240px; padding: var(--space-6) var(--space-6) var(--space-7); gap: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); counter-increment: slide; }
+.deck > section:is(.title, .big) { aspect-ratio: 16 / 10; justify-content: center; }
 .deck > section::after { content: counter(slide); position: absolute; right: var(--space-4); bottom: var(--space-3); color: var(--text-muted); font-size: var(--text-xs); }
 .deck > section > h2 { font-size: var(--text-2xl); }
-.deck > section { justify-content: center; gap: var(--space-4); }
 .deck > section.title h2, .deck > section.big h2 { font-size: var(--text-3xl); line-height: 1.15; letter-spacing: -0.02em; }
 .deck > section.big h2 { max-width: 24ch; }
+.deck > section :is(.chart, .bars, .parts) { max-width: none; }
 @media (max-width: 599px) {
-  .deck > section { aspect-ratio: auto; padding: var(--space-5) var(--space-4) var(--space-6); }
-  .deck > section:is(.title, .big) { min-height: 220px; }
+  .deck > section { min-height: 0; padding: var(--space-5) var(--space-4) var(--space-6); }
+  .deck > section:is(.title, .big) { aspect-ratio: auto; min-height: 220px; }
 }
+/* However a part is laid out, the hidden attribute keeps it out of view. */
+[hidden]:not([hidden="until-found" i], #\\#) { display: none; }
 /* A wide page (the Expand sheet, never the text column): charts take the width and grow taller. */
 @media (min-width: 900px) {
   .chart, .bars, .parts { max-width: none; }
@@ -270,8 +276,8 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 @media (forced-colors: active) {
   .bar, .bars li::after, .tag, .timeline li::before, .legend li::before { border: 1px solid; }
   .parts > i::before, .mark, .steps > li::before, .callout, .layers > li, .matrix > * { border: 1px solid; }
-  .hot, .tabs > [role="tablist"] > [aria-selected="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
-  .units { forced-color-adjust: none; background: linear-gradient(90deg, CanvasText calc(var(--on) * var(--d)), GrayText 0); }
+  .hot, .tabs[data-kit="tabs"] > [data-kit-tabs] > [aria-selected="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
+  .units { forced-color-adjust: none; background: linear-gradient(90deg, CanvasText calc(var(--on) / var(--n) * 100%), GrayText 0); }
 }
 }`;
 
@@ -734,7 +740,8 @@ export const VISUAL_FRAME_JS = `(() => {
 
 /**
  * The kit's three behaviours, so a fragment's author writes no script for
- * them: `.tabs` (direct `section[data-tab]` children) becomes a WAI-ARIA tab
+ * them: `.tabs` (two or more direct `section` children and nothing else,
+ * each with a non-blank `data-tab`) becomes a WAI-ARIA tab
  * list, `.stepper` (two or more direct `section` children and nothing else)
  * shows one section at a time with Back, "n of m" and Next, and `.quiz` (a
  * direct `button[data-right]`) marks a choice right or wrong in words and
@@ -743,13 +750,16 @@ export const VISUAL_FRAME_JS = `(() => {
  * Progressive enhancement only. It runs in a fragment, where the kit's style
  * is live, never in a whole document or in the PDF export's paper frame (and
  * the pages nested in it), and only on exactly that markup: anything else with
- * these class names is left alone. Unenhanced, every panel, step and slide
+ * these class names is left alone, and so is a container that is a `form`
+ * or already has a `data-kit` attribute (`data-kit="off"` opts out). The kit's
+ * presentation follows the same rule. Unenhanced, every panel, step and slide
  * stays in order on the page, tab labels shown as headings.
  *
- * Hidden panels keep their place in one grid cell (`inert`, not displayed
- * away), so the page is as tall as its tallest panel and a switch never
- * changes its height. It ships in the host script's element, so nested pages
- * get it the same way.
+ * The panels it enhances (`data-kit-panel`) keep their place in one grid cell
+ * (`inert`, not displayed away), so the page is as tall as its tallest panel
+ * and a switch never changes its height; anything the page adds later follows
+ * in the normal order. Focus in a step that is leaving moves to Back or Next.
+ * It ships in the host script's element, so nested pages get it the same way.
  */
 export const VISUAL_KIT_JS = `(() => {
   const installed = Symbol.for("mono-visual-kit");
@@ -758,8 +768,26 @@ export const VISUAL_KIT_JS = `(() => {
   const script = document.currentScript;
   if (document.querySelector("style[data-mono-visual-kit]") === null) return;
   if (window.name === "${PAPER_FRAME_NAME}" || (script !== null && script.dataset.paper !== undefined)) return;
-  let ids = 0;
-  const id = (element) => element.id || (element.id = "mono-kit-" + (ids += 1));
+  // A form's named controls shadow its own properties: read through the prototype.
+  const getter = (name) => Object.getOwnPropertyDescriptor(Element.prototype, name).get;
+  const childrenOf = getter("children");
+  const nameOf = getter("localName");
+  const kids = (element) => [...childrenOf.call(element)];
+  const tag = (element) => nameOf.call(element);
+  // Ids in use (counted once the page is parsed), so a new one never repeats one, and an author's id is
+  // used only when no other element has it.
+  const taken = new Map();
+  let count = 0;
+  const fresh = () => {
+    let made;
+    do made = "mono-kit-" + (count += 1); while (taken.has(made));
+    taken.set(made, 1);
+    return made;
+  };
+  const unique = (element) => {
+    if (!element.id) element.id = fresh();
+    return taken.get(element.id) > 1 ? null : element.id;
+  };
   const make = (name, text) => {
     const element = document.createElement(name);
     if (name === "button") element.type = "button";
@@ -768,21 +796,34 @@ export const VISUAL_KIT_JS = `(() => {
   };
   // Two or more children, every one of them a section.
   const sections = (box) => {
-    const children = [...box.children];
-    return children.length > 1 && children.every((child) => child.localName === "section") ? children : null;
+    const children = kids(box);
+    return children.length > 1 && children.every((child) => tag(child) === "section") ? children : null;
   };
   const typing = (target) => target.closest("input, select, textarea, [contenteditable]") !== null;
+  const name = (list, box) => {
+    const before = box.previousElementSibling;
+    const heading = before !== null && /^h[1-6]$/.test(before.localName) ? before : null;
+    if (box.hasAttribute("aria-labelledby")) list.setAttribute("aria-labelledby", box.getAttribute("aria-labelledby"));
+    else if (box.hasAttribute("aria-label")) list.setAttribute("aria-label", box.getAttribute("aria-label"));
+    else if (heading !== null && unique(heading) !== null) list.setAttribute("aria-labelledby", heading.id);
+    else list.setAttribute("aria-label", heading !== null ? heading.textContent.trim() : "Views");
+  };
   const tabs = (box) => {
     const panels = sections(box);
-    if (panels === null || !panels.every((panel) => panel.hasAttribute("data-tab"))) return;
+    if (panels === null || !panels.every((panel) => (panel.getAttribute("data-tab") || "").trim() !== "")) return;
     const list = make("div");
     list.setAttribute("role", "tablist");
+    list.setAttribute("data-kit-tabs", "");
+    name(list, box);
     const buttons = panels.map((panel) => {
-      const tab = make("button", panel.dataset.tab);
+      const tab = make("button", panel.getAttribute("data-tab").trim());
       tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-controls", id(panel));
+      tab.id = fresh();
+      const own = unique(panel);
+      if (own !== null) tab.setAttribute("aria-controls", own);
       panel.setAttribute("role", "tabpanel");
-      panel.setAttribute("aria-labelledby", id(tab));
+      panel.setAttribute("aria-labelledby", tab.id);
+      panel.setAttribute("data-kit-panel", "");
       panel.tabIndex = 0;
       list.append(tab);
       return tab;
@@ -808,7 +849,7 @@ export const VISUAL_KIT_JS = `(() => {
       select(to > last ? 0 : to < 0 ? last : to, true);
     });
     box.prepend(list);
-    box.dataset.kit = "";
+    box.setAttribute("data-kit", "tabs");
     select(0, false);
   };
   const stepper = (box) => {
@@ -816,19 +857,23 @@ export const VISUAL_KIT_JS = `(() => {
     if (panels === null) return;
     const back = make("button", "Back");
     const next = make("button", "Next");
-    const count = make("span");
-    count.setAttribute("role", "status");
+    const place = make("span");
+    place.setAttribute("role", "status");
     const bar = make("div");
-    bar.dataset.kitBar = "";
-    bar.append(back, count, next);
+    bar.setAttribute("data-kit-bar", "");
+    bar.append(back, place, next);
     let at = 0;
     const go = (to) => {
+      const from = at;
       at = Math.max(0, Math.min(panels.length - 1, to));
+      // Focus in the step that is leaving goes to the button that moves on, before that step turns inert.
+      if (at !== from && panels[from].contains(document.activeElement)) (at > from ? next : back).focus();
       panels.forEach((panel, index) => { panel.inert = index !== at; });
-      count.textContent = (at + 1) + " of " + panels.length;
+      place.textContent = (at + 1) + " of " + panels.length;
       back.setAttribute("aria-disabled", String(at === 0));
       next.setAttribute("aria-disabled", String(at === panels.length - 1));
     };
+    for (const panel of panels) panel.setAttribute("data-kit-panel", "");
     back.addEventListener("click", () => go(at - 1));
     next.addEventListener("click", () => go(at + 1));
     box.addEventListener("keydown", (event) => {
@@ -838,39 +883,51 @@ export const VISUAL_KIT_JS = `(() => {
       go(at + step);
     });
     box.append(bar);
-    box.dataset.kit = "";
+    box.setAttribute("data-kit", "stepper");
     go(0);
   };
   const quiz = (box) => {
-    const choices = [...box.children].filter((child) => child.localName === "button");
+    const children = kids(box);
+    const choices = children.filter((child) => tag(child) === "button");
     if (!choices.some((choice) => choice.hasAttribute("data-right"))) return;
-    const question = [...box.children].find((child) => child.localName === "p" && !child.classList.contains("why"));
+    const question = children.find((child) => tag(child) === "p" && !child.classList.contains("why"));
     box.setAttribute("role", "group");
-    if (question) box.setAttribute("aria-labelledby", id(question));
-    const why = [...box.children].filter((child) => child.classList.contains("why"));
+    if (question !== undefined && unique(question) !== null) box.setAttribute("aria-labelledby", question.id);
+    const why = children.filter((child) => child.classList.contains("why"));
     for (const part of why) part.hidden = true;
     const result = make("p");
     result.setAttribute("role", "status");
+    result.setAttribute("data-kit-result", "");
     choices.at(-1).after(result);
-    box.dataset.kit = "";
+    box.setAttribute("data-kit", "quiz");
     const answer = choices.filter((choice) => choice.hasAttribute("data-right")).map((choice) => choice.textContent.trim()).join(" or ");
     box.addEventListener("click", (event) => {
       const choice = event.target.closest("button");
-      if (box.dataset.kit === "done" || choice === null || !choices.includes(choice)) return;
-      box.dataset.kit = "done";
+      if (box.hasAttribute("data-kit-answered") || choice === null || !choices.includes(choice)) return;
+      box.setAttribute("data-kit-answered", "");
       const right = choice.hasAttribute("data-right");
-      if (!right) choice.dataset.kitPicked = "";
+      if (!right) choice.setAttribute("data-kit-picked", "");
       for (const each of choices) each.setAttribute("aria-disabled", "true");
       result.className = right ? "good" : "bad";
       result.textContent = right ? "Right." : "Not quite. The answer is " + answer + ".";
       for (const part of why) part.hidden = false;
     });
   };
-  // Before the host script measures the page for the first time.
+  // Before the host script measures the page for the first time. Each container on its own: one that
+  // fails leaves the others working. A form (its controls shadow its properties), a container with a
+  // data-kit of its own, data-kit="off" included, or one already enhanced is left alone.
   document.addEventListener("DOMContentLoaded", () => {
-    for (const box of document.querySelectorAll(".tabs")) tabs(box);
-    for (const box of document.querySelectorAll(".stepper")) stepper(box);
-    for (const box of document.querySelectorAll(".quiz")) quiz(box);
+    for (const element of document.querySelectorAll("[id]")) {
+      const own = Element.prototype.getAttribute.call(element, "id");
+      taken.set(own, (taken.get(own) || 0) + 1);
+    }
+    for (const [selector, enhance] of [[".tabs", tabs], [".stepper", stepper], [".quiz", quiz]]) {
+      for (const box of document.querySelectorAll(selector)) {
+        try {
+          if (tag(box) !== "form" && !Element.prototype.hasAttribute.call(box, "data-kit")) enhance(box);
+        } catch {}
+      }
+    }
   });
 })();`;
 

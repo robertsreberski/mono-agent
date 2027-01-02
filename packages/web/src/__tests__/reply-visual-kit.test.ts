@@ -139,6 +139,7 @@ describe("the design system", () => {
     expect(VISUAL_KIT_CSS).not.toMatch(/text-shadow|drop-shadow|blur\(|backdrop-filter|@keyframes|#[0-9a-f]{3,6}\b/iu);
     // Sent in front of every fragment: compressed on the wire, but still counted.
     expect(gzipSync(VISUAL_KIT_CSS).length).toBeLessThan(5_500);
-    expect(gzipSync(VISUAL_KIT_JS).length).toBeLessThan(2_000);
+    // 2.5 KB once it owns only its own markup: unique ids, a named tab list, focus that follows a step, forms left alone.
+    expect(gzipSync(VISUAL_KIT_JS).length).toBeLessThan(2_800);
   });
 });

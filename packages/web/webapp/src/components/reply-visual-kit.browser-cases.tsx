@@ -252,9 +252,9 @@ const TABS = `<div class="tabs">
 </div><p id="after">After the tabs.</p>`;
 const STEPPER = `<div class="stepper">
   <section><h3>Measure</h3><p>Replay a week of traffic.</p></section>
-  <section><h3>Compare</h3><p>Per endpoint.</p><p>Per build.</p><p>Per hour.</p></section>
+  <section><h3>Compare</h3><p>Per endpoint.</p><p>Per build.</p><label for="r">Rate <output>1</output></label><input id="r" type="range" min="0" max="10" value="5"></section>
   <section><h3>Decide</h3><p>Pick the fix.</p></section>
-</div><label for="r">Rate <output>1</output></label><input id="r" type="range">`;
+</div>`;
 const QUIZ = `<div class="quiz"><p>Which runs first?</p><button>Ranking</button><button data-right>The cache lookup</button><button>Neither</button><p class="why">A hit skips ranking.</p></div>
 <div class="quiz"><p>Is the cache keyed by text?</p><button data-right>Yes</button><button>No</button><p class="why">Same words, same key.</p></div>`;
 
@@ -270,6 +270,7 @@ const TABS_STATE = `(() => {
     labelled: panels.every((panel, at) => panel.getAttribute("role") === "tabpanel" && panel.getAttribute("aria-labelledby") === tabs[at].id && tabs[at].getAttribute("aria-controls") === panel.id),
     height: Math.ceil(document.documentElement.getBoundingClientRect().height),
     target: Math.min(...tabs.map((tab) => tab.getBoundingClientRect().height)),
+    tops: panels.map((panel) => Math.round(panel.getBoundingClientRect().top)),
   };
 })()`;
 
@@ -278,11 +279,13 @@ describe("tabs", { timeout: 30_000 }, () => {
     const id = idFor(50);
     const frame = await open(id, TABS);
     await settled(id, frame);
-    type Tabs = { names: string[]; selected: number; tabIndex: number[]; focused: number; visible: boolean[]; labelled: boolean; height: number; target: number };
+    type Tabs = { names: string[]; selected: number; tabIndex: number[]; focused: number; visible: boolean[]; labelled: boolean; height: number; target: number; tops: number[] };
     const first = await inside<Tabs>(id, TABS_STATE);
     // A thumb-sized target on a touch screen.
     expect(first.target).toBeGreaterThanOrEqual(webkit ? 44 : 36);
     expect(first).toMatchObject({ names: ["Monthly", "Yearly", "Team"], selected: 0, tabIndex: [0, -1, -1], visible: [true, false, false], labelled: true });
+    // Every panel starts where the first does: none keeps the stacked page's spacing.
+    expect(new Set(first.tops).size).toBe(1);
     const height = Math.round(frame.getBoundingClientRect().height);
     await commands.clickInReplyVisual(id, "tab", "Team");
     expect(await inside<Tabs>(id, TABS_STATE)).toMatchObject({ selected: 2, tabIndex: [-1, -1, 0], visible: [false, false, true] });
@@ -333,9 +336,10 @@ describe("stepper", { timeout: 30_000 }, () => {
     expect((await inside<Steps>(id, STEPPER_STATE)).count).toBe("3 of 3");
     await commands.pressKey("ArrowLeft");
     expect((await inside<Steps>(id, STEPPER_STATE)).count).toBe("2 of 3");
-    // Arrow keys on a slider stay the slider's.
+    // Arrow keys on a slider inside the open step stay the slider's.
     await commands.pressInReplyVisual(id, "slider", "Rate", "ArrowRight");
     expect((await inside<Steps>(id, STEPPER_STATE)).count).toBe("2 of 3");
+    expect(await inside(id, `document.getElementById("r").value`)).toBe("6");
     expect(Math.round(frame.getBoundingClientRect().height)).toBe(height);
     expect((await inside<PageState>(id, STATE)).innerScroll).toBe(false);
   });
@@ -410,6 +414,149 @@ describe("what the behaviours leave alone", { timeout: 30_000 }, () => {
     await waitFor(async () => {
       expect(await inside(id, `document.querySelectorAll("[role=tab]").length`, true)).toBe(3);
     });
+  });
+});
+
+describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
+  it("moves focus out of a step that is leaving, to the button that moved on", async () => {
+    const id = idFor(70);
+    const html = `<div class="stepper"><section><p>One</p><button type="button">Inside</button></section><section><p>Two</p></section><section><p>Three</p></section></div>`;
+    await settled(id, await open(id, html));
+    await commands.pressInReplyVisual(id, "button", "Inside", "ArrowRight");
+    const moved = await inside<{ count: string; focused: string; inert: boolean }>(id, `({
+      count: document.querySelector("[data-kit-bar] [role=status]").textContent,
+      focused: document.activeElement.textContent,
+      inert: document.activeElement.closest("[inert]") !== null,
+    })`);
+    expect(moved).toEqual({ count: "2 of 3", focused: "Next", inert: false });
+    // The keyboard carries on from there.
+    await commands.pressKey("ArrowRight");
+    expect(await inside(id, `document.querySelector("[data-kit-bar] [role=status]").textContent`)).toBe("3 of 3");
+  });
+
+  it("makes unique ids, names the tab list, skips blank tab names and forms, and keeps going after a bad container", async () => {
+    const id = idFor(71);
+    const html = [
+      `<p id="mono-kit-1">An author's own id.</p>`,
+      `<form class="tabs"><input name="children"><input name="hasAttribute"><input name="localName"></form>`,
+      `<form class="quiz"><input name="children"><button data-right>Yes</button></form>`,
+      `<h3>Plans</h3>`,
+      `<div class="tabs"><section data-tab="A"><p>a</p></section><section data-tab="B" id="twice"><p>b</p></section></div>`,
+      `<p id="twice">Same id as a panel.</p>`,
+      `<div class="tabs"><section data-tab="X">x</section><section data-tab=" ">blank</section></div>`,
+      `<div class="stepper"><section>1</section><section>2</section></div>`,
+      `<div class="quiz"><p>Pick</p><button data-right>Yes</button><button>No</button></div>`,
+    ].join("\n");
+    await settled(id, await open(id, html));
+    const result = await inside<Record<string, unknown>>(id, `(() => {
+      const ids = [...document.querySelectorAll("[id]")].map((element) => element.id);
+      const list = document.querySelector("[role=tablist]");
+      const tabs = [...list.querySelectorAll("[role=tab]")];
+      return {
+        duplicates: ids.filter((value, at) => ids.indexOf(value) !== at),
+        lists: document.querySelectorAll("[role=tablist]").length,
+        name: list.getAttribute("aria-labelledby") && document.getElementById(list.getAttribute("aria-labelledby")).textContent,
+        controls: tabs.map((tab) => tab.getAttribute("aria-controls") && document.getElementById(tab.getAttribute("aria-controls")).getAttribute("data-tab")),
+        forms: document.querySelectorAll("form[data-kit]").length,
+        stepper: document.querySelector(".stepper").getAttribute("data-kit"),
+        quiz: document.querySelector("div.quiz").getAttribute("data-kit"),
+        widths: tabs.map((tab) => Math.round(tab.getBoundingClientRect().width)),
+        errors: [...(window.__monoErrors || [])],
+      };
+    })()`);
+    expect(result).toMatchObject({
+      // The author's duplicate "twice" stays as written; nothing the kit made adds to it.
+      duplicates: ["twice"], lists: 1, name: "Plans", controls: ["A", null], forms: 0, stepper: "stepper", quiz: "quiz", errors: [],
+    });
+    // A one-letter tab is still a thumb-sized target on a touch screen.
+    for (const width of result.widths as number[]) expect(width).toBeGreaterThanOrEqual(webkit ? 44 : 1);
+  });
+
+  it("leaves what the page adds later in the normal order, below the open panel", async () => {
+    const id = idFor(72);
+    const html = `${TABS}${STEPPER}<script>addEventListener("load", () => {
+      for (const box of document.querySelectorAll(".tabs, .stepper")) box.append(Object.assign(document.createElement("p"), { className: "late", textContent: "Added later" }));
+    });</script>`;
+    await settled(id, await open(id, html));
+    const boxes = await inside<{ late: number; panel: number; visible: boolean }[]>(id, `[...document.querySelectorAll(".tabs, .stepper")].map((box) => ({
+      late: box.querySelector(".late").getBoundingClientRect().top,
+      panel: Math.max(...[...box.querySelectorAll(":scope > section")].map((panel) => panel.getBoundingClientRect().bottom)),
+      visible: getComputedStyle(box.querySelector(".late")).visibility === "visible",
+    }))`);
+    expect(boxes).toHaveLength(2);
+    for (const box of boxes) {
+      expect(box.visible).toBe(true);
+      expect(box.late).toBeGreaterThanOrEqual(box.panel);
+    }
+  });
+
+  it("shows every count of units in proportion, whatever the width", async () => {
+    const id = idFor(73);
+    const html = `<div style="width:300px"><span class="units" style="--n:30;--on:24" role="img" aria-label="24 of 30"></span></div><span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>`;
+    await settled(id, await open(id, html));
+    const units = await inside<{ width: number; tile: string; fill: string }[]>(id, `[...document.querySelectorAll(".units")].map((unit) => {
+      const style = getComputedStyle(unit);
+      return { width: Math.round(unit.getBoundingClientRect().width), tile: style.maskSize || style.webkitMaskSize, fill: style.backgroundImage };
+    })`);
+    // Thirty dots fit 300px at 10px each, and the fill stops after the 24th: 80%.
+    // One tile per unit: a tenth, a thirtieth of the width, whatever that comes to.
+    expect(units.map((unit) => unit.width)).toEqual([300, 140]);
+    expect(units[0]!.tile).toMatch(/^(?:calc\()?(?:3\.333\d*%|10px)\)? 100%$/u);
+    expect(units[0]!.fill).toContain("80%");
+    expect(units[1]!.tile).toMatch(/^(?:calc\()?(?:10%|14px)\)? 100%$/u);
+    expect(units[1]!.fill).toContain("70%");
+  });
+});
+
+/** Computed layout of every element marked `data-probe`, in order, with its ::before content. */
+const PROBE = `[...document.querySelectorAll("[data-probe]")].map((element) => {
+  const style = getComputedStyle(element);
+  const keys = ["display", "marginTop", "marginBottom", "marginLeft", "paddingTop", "paddingLeft", "borderTopWidth", "borderLeftWidth", "backgroundColor", "fontSize", "fontFamily", "gridRowStart", "visibility", "position"];
+  return [element.getAttribute("data-probe"), ...keys.map((key) => style[key]), getComputedStyle(element, "::before").content];
+})`;
+
+describe("pages written before the design system", { timeout: 30_000 }, () => {
+  it("keep the browser's look for plain elements outside .doc", async () => {
+    const plain = [
+      `<blockquote data-probe="quote">Quote</blockquote>`, `<p>Text with <code data-probe="code">code</code> and <kbd data-probe="kbd">K</kbd>.</p>`,
+      `<pre data-probe="pre">pre</pre>`, `<hr data-probe="hr">`, `<ul data-probe="ul"><li>One</li><li data-probe="li">Two</li></ul>`,
+      `<ol data-probe="ol"><li>One</li></ol>`, `<figure><img alt="" width="10" height="10"><figcaption data-probe="caption">Caption</figcaption></figure>`,
+    ].join("");
+    // The same elements in a page with no kit at all, at the kit's root size, are the reference.
+    const html = `<div id="here">${plain}</div><iframe srcdoc="${`<!doctype html><style>:root{font:14px/1.5 var(--font-sans)}body{margin:0}</style>${plain}`.replaceAll("\"", "&quot;")}"></iframe>`;
+    const id = idFor(74);
+    await settled(id, await open(id, html));
+    const here = await inside<unknown[][]>(id, PROBE);
+    const reference = await inside<unknown[][]>(id, PROBE, true);
+    expect(here).toHaveLength(9);
+    expect(here).toEqual(reference);
+  });
+
+  it("keep their own .tabs, .stepper and .quiz, and whatever is hidden stays hidden", async () => {
+    const foreign = (name: string) => [
+      `<div class="${name}tabs" data-probe="tabs-divs"><div data-tab="A" data-probe="tabs-div">A</div><div data-tab="B">B</div></div>`,
+      `<div class="${name}tabs" data-probe="tabs-mixed"><section data-tab="A" data-probe="tabs-mixed-a">A</section><section hidden data-probe="tabs-hidden">B</section><p>C</p></div>`,
+      `<div class="${name}tabs" data-kit="off" data-probe="tabs-off"><section data-tab="A" data-probe="tabs-off-a">A</section><section data-tab="B" data-probe="tabs-off-b">B</section></div>`,
+      `<div class="${name}stepper" data-kit="stepper" data-probe="stepper-own"><section data-probe="stepper-own-a">A</section><section data-probe="stepper-own-b">B</section></div>`,
+      `<div class="${name}stepper" data-kit="off" data-probe="stepper-off"><section data-probe="stepper-off-a">A</section><section hidden data-probe="stepper-off-b">B</section></div>`,
+      `<div class="${name}stepper" data-probe="stepper-head"><h3 data-probe="stepper-h3">Head</h3><section>One</section><section>Two</section></div>`,
+      `<div class="${name}quiz" data-probe="quiz-none"><p>No right answer</p><button data-probe="quiz-button">A</button><p class="why" data-probe="quiz-why">Why</p></div>`,
+      `<div class="${name}quiz" data-kit="off" data-probe="quiz-off"><p>Off</p><button data-right data-probe="quiz-off-button">A</button><p class="why" data-probe="quiz-off-why">Why</p></div>`,
+    ].join("");
+    const id = idFor(75);
+    // The reference: the same markup under class names the kit does not know.
+    await settled(id, await open(id, `<div>${foreign("")}</div><iframe srcdoc="${foreign("x-").replaceAll("\"", "&quot;")}"></iframe>`));
+    const here = await inside<unknown[][]>(id, PROBE);
+    const reference = await inside<unknown[][]>(id, PROBE, true);
+    expect(here.length).toBeGreaterThan(15);
+    expect(here).toEqual(reference);
+    expect(await inside(id, ENHANCED)).toMatchObject({ kit: 4, added: 0, inert: 0 });
+    // Hidden stays hidden under every kit rule that lays a part out.
+    const hidden = `<article class="doc"><section hidden id="a">A</section></article><div class="deck"><section hidden id="b">B</section></div><div class="compare"><div hidden id="c">C</div></div><div class="split"><div hidden id="d">D</div></div>`;
+    cleanup();
+    const other = idFor(76);
+    await settled(other, await open(other, hidden));
+    expect(await inside(other, `["a", "b", "c", "d"].map((name) => getComputedStyle(document.getElementById(name)).display)`)).toEqual(["none", "none", "none", "none"]);
   });
 });
 
