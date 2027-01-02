@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   type BigIntStats,
   closeSync,
@@ -7,41 +7,36 @@ import {
   fstatSync,
   fsyncSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   type Stats,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { GeneratedFile } from "../setup/types.js";
 import { readVerifiedFile, secureFileReplace } from "../durable-state/secure-file-replace.js";
+import {
+  decodeProjectSkillManifest,
+  PROJECT_SKILL_MANIFEST_PATH,
+  PROJECT_SKILL_NAMES,
+  projectSkillInventory,
+  RETIRED_PROJECT_SKILL_NAMES,
+  sha256,
+  type ProjectSkillBundle,
+} from "./project-skill-inventory.js";
 
+export { PROJECT_SKILL_MANIFEST_PATH };
 export const PROJECT_SKILL_VERSION = "2.5.0";
 // A bundle addition must not rewrite unchanged skills.
 const MEMORY_SKILL_VERSION = "2.0.0";
 const BROWSER_SKILL_VERSION = "2.2.0";
-// Bundles that differ from this one only in the visuals guide: only that guide is stale in them.
-const PREVIOUS_VISUALS_BUNDLE_VERSIONS: readonly string[] = ["2.3.0", "2.4.0"];
-export const PROJECT_SKILL_MANIFEST_PATH = "skills/.mono-agent-managed.json";
-
-const PROJECT_SKILL_NAMES = [
-  "mono-agent-memory",
-  "mono-agent-browser",
-  "mono-agent-visuals",
-] as const;
-const RETIRED_PROJECT_SKILL_NAMES = ["mono-agent-configure"] as const;
-
-type ProjectSkillName = (typeof PROJECT_SKILL_NAMES)[number];
-
-interface BundledProjectSkill {
-  readonly name: ProjectSkillName;
-  readonly contents: string;
-}
 
 const MEMORY_SKILL = `---
 name: mono-agent-memory
@@ -145,11 +140,11 @@ version: ${PROJECT_SKILL_VERSION}
 10. **Say the takeaway in your reply.** “Search latency doubled after the release” stands alone. Don't repeat every number.
 `;
 
-const BUNDLED_PROJECT_SKILLS: readonly BundledProjectSkill[] = [
-  { name: "mono-agent-memory", contents: MEMORY_SKILL },
-  { name: "mono-agent-browser", contents: BROWSER_SKILL },
-  { name: "mono-agent-visuals", contents: VISUALS_SKILL },
-];
+export const BUNDLED_PROJECT_SKILLS: ProjectSkillBundle = {
+  "mono-agent-memory": { "SKILL.md": MEMORY_SKILL },
+  "mono-agent-browser": { "SKILL.md": BROWSER_SKILL },
+  "mono-agent-visuals": { "SKILL.md": VISUALS_SKILL },
+};
 
 export function isRetiredProjectSkillName(name: string): boolean {
   const normalized = name.toLowerCase();
@@ -172,29 +167,22 @@ export function effectiveProjectSkills(context: {
   return { selectedSkills, ...(skillDisclosure === undefined ? {} : { skillDisclosure }) };
 }
 
-interface ManagedSkillManifest {
-  readonly schema: "mono-agent.managed-project-skills.v1";
-  readonly version: string;
-  readonly skills: Readonly<Record<string, { readonly sha256: string }>>;
-}
+type ActiveStatus = "ready" | "stale" | "missing" | "modified" | "collision";
+type ProjectSkillStatusKind = ActiveStatus
+  | "retired-managed" | "retired-missing" | "retired-modified" | "retired-collision";
 
-type ProjectSkillStatusKind =
-  | "ready"
-  | "missing"
-  | "stale"
-  | "modified"
-  | "collision"
-  | "retired-managed"
-  | "retired-missing"
-  | "retired-modified"
-  | "retired-collision";
+interface ProjectFileStatus {
+  readonly path: string;
+  readonly status: ProjectSkillStatusKind;
+  readonly reason: string;
+  readonly dropped: boolean;
+}
 
 interface ProjectSkillStatus {
   readonly name: string;
   readonly path: string;
   readonly status: ProjectSkillStatusKind;
-  readonly installedSha256?: string;
-  readonly expectedSha256?: string;
+  readonly files: readonly ProjectFileStatus[];
 }
 
 interface CheckProjectSkillsResult {
@@ -210,10 +198,15 @@ interface UpdateProjectSkillsResult extends CheckProjectSkillsResult {
   readonly backupDir?: string;
 }
 
-interface UpdateManagedProjectSkillsOptions {
+interface ProjectSkillOptions {
+  /** Internal test seam; never derived from project configuration or disk. */
+  readonly bundle?: ProjectSkillBundle;
+}
+
+interface UpdateManagedProjectSkillsOptions extends ProjectSkillOptions {
   /** Fault-injection seam invoked before the built-in compare-and-swap writer. */
   readonly beforeActivate?: (path: string, contents: string) => Promise<void>;
-  /** Fault-injection seam immediately before exact removal of a retired managed skill. */
+  /** Fault-injection seam immediately before each exact removal. */
   readonly beforeRetire?: (path: string) => Promise<void>;
   /** Fault-injection seam after target validation but before the old pathname is claimed. */
   readonly beforeTargetClaim?: (path: string) => Promise<void>;
@@ -221,155 +214,123 @@ interface UpdateManagedProjectSkillsOptions {
   readonly beforePublish?: (path: string, temporaryPath: string) => Promise<void>;
 }
 
-interface ManagedFileSnapshot {
-  readonly path: string;
-  readonly contents?: string;
-  readonly mode?: number;
-  readonly info?: BigIntStats;
+type ManagedFileSnapshot =
+  | { readonly path: string; readonly contents?: undefined; readonly info?: undefined }
+  | { readonly path: string; readonly contents: Buffer; readonly info: BigIntStats };
+
+function inventory({ bundle = BUNDLED_PROJECT_SKILLS }: ProjectSkillOptions) {
+  return projectSkillInventory(bundle, PROJECT_SKILL_VERSION);
 }
 
-function sha256(contents: string | Buffer): string {
-  return createHash("sha256").update(contents).digest("hex");
+export function managedProjectSkillFiles(options: ProjectSkillOptions = {}): readonly GeneratedFile[] {
+  const { files, ledger } = inventory(options);
+  return [...files, ledger];
 }
 
-function desiredManifest(): ManagedSkillManifest {
-  return {
-    schema: "mono-agent.managed-project-skills.v1",
-    version: PROJECT_SKILL_VERSION,
-    skills: Object.fromEntries(BUNDLED_PROJECT_SKILLS.map((skill) => [
-      skill.name,
-      { sha256: sha256(skill.contents) },
-    ])) as ManagedSkillManifest["skills"],
-  };
+function fileStatus(
+  path: string,
+  installed: string | undefined,
+  recorded: string | undefined,
+  desired: string | undefined,
+  retired: boolean,
+  alias?: string,
+): ProjectFileStatus {
+  const dropped = desired === undefined;
+  if (alias !== undefined || (installed !== undefined && recorded === undefined)) {
+    return { path, dropped, status: retired ? "retired-collision" : "collision", reason: alias ?? "not recorded as managed" };
+  }
+  if (installed !== undefined && installed !== recorded) {
+    return { path, dropped, status: retired ? "retired-modified" : "modified", reason: "differs from the recorded copy" };
+  }
+  if (dropped) {
+    const status = retired ? (installed === undefined ? "retired-missing" : "retired-managed") : "stale";
+    return { path, dropped, status, reason: installed === undefined ? "remove obsolete ledger entry" : "no longer bundled; remove file" };
+  }
+  if (installed === undefined) return { path, dropped, status: "missing", reason: "file not installed" };
+  if (installed !== desired) return { path, dropped, status: "stale", reason: "bundle contents changed" };
+  return { path, dropped, status: "ready", reason: "current" };
 }
 
-export function managedProjectSkillFiles(): readonly GeneratedFile[] {
-  const manifest = desiredManifest();
-  return [
-    ...BUNDLED_PROJECT_SKILLS.map((skill) => ({
-      path: `skills/${skill.name}/SKILL.md`,
-      contents: skill.contents,
-    })),
-    {
-      path: PROJECT_SKILL_MANIFEST_PATH,
-      contents: `${JSON.stringify(manifest, null, 2)}\n`,
-    },
-  ];
-}
+// Files in a skill are either all active or all retired. Never hide a conflict
+// behind a repairable missing file or an obsolete ledger entry.
+const STATUS_PRIORITY: readonly ProjectSkillStatusKind[] = [
+  "collision", "modified", "missing", "stale", "ready",
+  "retired-collision", "retired-modified", "retired-managed", "retired-missing",
+];
 
-function isCurrentSkillVersion(name: ProjectSkillName, version: string | undefined): boolean {
-  return version === PROJECT_SKILL_VERSION
-    || (version !== undefined && (version === BROWSER_SKILL_VERSION || PREVIOUS_VISUALS_BUNDLE_VERSIONS.includes(version)) && name !== "mono-agent-visuals")
-    || (version === MEMORY_SKILL_VERSION && name === "mono-agent-memory");
-}
-
-export async function checkManagedProjectSkills(cwd: string): Promise<CheckProjectSkillsResult> {
-  const root = await canonicalManagedRoot(cwd);
+async function inspectProjectSkills(root: string, desired: ReturnType<typeof inventory>) {
   const manifestPath = join(root, PROJECT_SKILL_MANIFEST_PATH);
-  await inspectManagedFileInside(root, manifestPath, "Managed project-skill manifest");
-  const manifest = await readManifest(manifestPath);
-  const desired = desiredManifest();
+  const ledger = await snapshotManagedFile(root, manifestPath);
+  const manifest = ledger.contents === undefined ? undefined
+    : decodeProjectSkillManifest(ledger.contents, manifestPath, PROJECT_SKILL_VERSION);
+  const snapshots = new Map<string, ManagedFileSnapshot>([[manifestPath, ledger]]);
   const statuses: ProjectSkillStatus[] = [];
-  // Discovery rejects duplicate names case-insensitively even on a case-sensitive disk.
-  const entries = await readdir(join(root, "skills")).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
-
-  for (const skill of BUNDLED_PROJECT_SKILLS) {
-    const path = join(root, "skills", skill.name, "SKILL.md");
-    await inspectManagedFileInside(root, path, `Managed project skill ${skill.name}`);
-    const expectedSha256 = desired.skills[skill.name]!.sha256;
-    if (entries.some(name => name !== skill.name && name.toLowerCase() === skill.name)) {
-      statuses.push({ name: skill.name, path, status: "collision", expectedSha256 });
-      continue;
+  for (const name of [...PROJECT_SKILL_NAMES, ...RETIRED_PROJECT_SKILL_NAMES]) {
+    const wanted = desired.manifest.skills[name]?.files;
+    const recorded = manifest?.skills[name]?.files;
+    const paths = new Set(["SKILL.md", ...Object.keys(wanted ?? {}), ...Object.keys(recorded ?? {})]);
+    const files: ProjectFileStatus[] = [];
+    for (const key of [...paths].sort()) {
+      const path = join(root, "skills", name, key);
+      let snapshot: ManagedFileSnapshot;
+      try {
+        snapshot = await snapshotManagedFile(root, path);
+      } catch (error) {
+        if (!(error instanceof ManagedCaseAliasError)) throw error;
+        files.push(fileStatus(path, undefined, recorded?.[key], wanted?.[key], !wanted, error.message));
+        continue;
+      }
+      snapshots.set(path, snapshot);
+      if (!wanted && !recorded && snapshot.contents === undefined) continue;
+      const installed = snapshot.contents === undefined ? undefined : sha256(snapshot.contents);
+      files.push(fileStatus(path, installed, recorded?.[key], wanted?.[key], !wanted));
     }
-    const installed = await readOptional(path);
-    if (installed === undefined) {
-      statuses.push({ name: skill.name, path, status: "missing", expectedSha256 });
-      continue;
-    }
-    const installedSha256 = sha256(installed);
-    const recorded = manifest?.skills[skill.name]?.sha256;
-    if (recorded === undefined) {
-      statuses.push({ name: skill.name, path, status: "collision", installedSha256, expectedSha256 });
-    } else if (installedSha256 !== recorded) {
-      statuses.push({ name: skill.name, path, status: "modified", installedSha256, expectedSha256 });
-    } else if (installedSha256 !== expectedSha256 || !isCurrentSkillVersion(skill.name, manifest?.version)) {
-      statuses.push({ name: skill.name, path, status: "stale", installedSha256, expectedSha256 });
-    } else {
-      statuses.push({ name: skill.name, path, status: "ready", installedSha256, expectedSha256 });
-    }
+    if (files.length === 0) continue;
+    const status = STATUS_PRIORITY.find(kind => files.some(file => file.status === kind))!;
+    statuses.push({ name, path: join(root, "skills", name, "SKILL.md"), status, files });
   }
-
-  for (const retiredName of RETIRED_PROJECT_SKILL_NAMES) {
-    const path = join(root, "skills", retiredName, "SKILL.md");
-    await inspectManagedFileInside(root, path, `Retired managed project skill ${retiredName}`);
-    const installed = await readOptional(path);
-    const recorded = manifest?.skills[retiredName]?.sha256;
-    if (recorded === undefined && installed === undefined) continue;
-    if (recorded === undefined) {
-      statuses.push({
-        name: retiredName,
-        path,
-        status: "retired-collision",
-        installedSha256: sha256(installed!),
-      });
-      continue;
-    }
-    if (installed === undefined) {
-      statuses.push({ name: retiredName, path, status: "retired-missing", expectedSha256: recorded });
-      continue;
-    }
-    const installedSha256 = sha256(installed);
-    statuses.push({
-      name: retiredName,
-      path,
-      status: installedSha256 === recorded ? "retired-managed" : "retired-modified",
-      installedSha256,
-      expectedSha256: recorded,
-    });
-  }
-
-  return {
+  const check: CheckProjectSkillsResult = {
     manifestPath,
-    ...(manifest?.version === undefined ? {} : { manifestVersion: manifest.version }),
+    ...(manifest === undefined ? {} : { manifestVersion: manifest.version }),
     statuses,
-    ok: statuses.every((status) => status.status === "ready"),
+    ok: statuses.every(entry => entry.status === "ready"),
   };
+  return { check, snapshots, ledger, manifest };
+}
+
+export async function checkManagedProjectSkills(cwd: string, options: ProjectSkillOptions = {}): Promise<CheckProjectSkillsResult> {
+  return (await inspectProjectSkills(await canonicalManagedRoot(cwd), inventory(options))).check;
+}
+
+export function projectSkillDriftDetails(skill: ProjectSkillStatus): string[] {
+  return skill.files.filter(file => file.status !== "ready").map(file => `${file.path}: ${file.status} (${file.reason})`);
+}
+
+function conflicts(check: CheckProjectSkillsResult) {
+  return check.statuses.flatMap(skill => skill.files.filter(file =>
+    file.status === "collision" || file.status === "modified" ||
+    file.status === "retired-collision" || file.status === "retired-modified"));
 }
 
 /** Fail before init writes anything when an existing skill would be claimed or overwritten. */
-export async function assertManagedProjectSkillInitSafe(cwd: string): Promise<void> {
-  const check = await checkManagedProjectSkills(cwd);
-  const conflicts = check.statuses.filter((entry) =>
-    entry.status === "collision"
-    || entry.status === "modified"
-    || entry.status === "retired-modified"
-    || entry.status === "retired-collision");
-  if (conflicts.length > 0) {
+export async function assertManagedProjectSkillInitSafe(cwd: string, options: ProjectSkillOptions = {}): Promise<void> {
+  const check = await checkManagedProjectSkills(cwd, options);
+  const unsafe = conflicts(check);
+  if (unsafe.length > 0) {
     throw new Error(
-      `Project skill collision: ${conflicts.map((entry) => entry.path).join(", ")} contains operator-managed content. ` +
+      `Project skill collision: ${unsafe.map(entry => entry.path).join(", ")} contains operator-managed content. ` +
       "Move or rename the colliding skill, or keep it and select a different skill name; mono-agent will not overwrite it.",
     );
   }
-  const retired = check.statuses.filter((entry) =>
-    entry.status === "retired-managed" || entry.status === "retired-missing");
-  // Init never replaces an existing manifest. Creating a missing skill next
-  // to an older ledger would turn the new file into an unmanaged collision.
-  if (retired.length === 0) {
-    if (check.statuses.some(entry => entry.status === "missing") && await managedProjectSkillsExist(cwd)) {
-      throw new Error(
-        "The existing project skill bundle is incomplete. Run `mono-agent install-skill --project --check`, " +
-        "then `mono-agent install-skill --project --update` before running init again.",
-      );
-    }
-    return;
+  // Init never replaces an existing ledger. Adding a missing file beside it
+  // could turn that file into an unmanaged collision on the next update.
+  const pending = check.statuses.flatMap(skill => skill.files.filter(file => file.status === "missing" || file.dropped));
+  if (check.manifestVersion !== undefined && pending.length > 0) {
+    throw new Error(
+      `The existing project skill bundle needs reconciliation: ${pending.map(file => file.path).join(", ")}. ` +
+      "Run `mono-agent install-skill --project --check`, then `mono-agent install-skill --project --update` before running init again.",
+    );
   }
-  throw new Error(
-    "This agent still has a managed mono-agent-configure entry. Run `mono-agent install-skill --project --check`, " +
-    "then `mono-agent install-skill --project --update` before running init again.",
-  );
 }
 
 export async function updateManagedProjectSkills(
@@ -385,137 +346,83 @@ async function updateManagedProjectSkillsUnlocked(
   root: string,
   options: UpdateManagedProjectSkillsOptions,
 ): Promise<UpdateProjectSkillsResult> {
-  const before = await checkManagedProjectSkills(root);
-  const unsafe = before.statuses.filter((entry) =>
-    entry.status === "modified"
-    || entry.status === "collision"
-    || entry.status === "retired-modified"
-    || entry.status === "retired-collision");
+  const desired = inventory(options);
+  const { check, snapshots, ledger, manifest } = await inspectProjectSkills(root, desired);
+  const unsafe = conflicts(check);
   if (unsafe.length > 0) {
     throw new Error(
-      `Refusing to update operator-modified project skills: ${unsafe.map((entry) => `${entry.name} (${entry.path})`).join(", ")}. ` +
+      `Refusing to update operator-modified project skills: ${unsafe.map(file => file.path).join(", ")}. ` +
       "Copy your edits elsewhere or restore the recorded managed version, then retry.",
     );
   }
-
-  const needsUpdate = before.statuses.filter((entry) => entry.status !== "ready");
-  if (needsUpdate.length === 0) {
-    return { ...before, updated: [], removed: [] };
+  if (check.ok && isDeepStrictEqual(manifest, desired.manifest)) {
+    return { ...check, updated: [], removed: [] };
   }
 
+  const drift = check.statuses.flatMap(skill => skill.files.filter(file => file.status !== "ready"));
+  const writes = new Set(drift.filter(file => !file.dropped).map(file => file.path));
+  // Publish references before a new core can point at them. Preserve the
+  // inventory's deterministic order within each group.
+  const targets = desired.files.map(file => ({ path: join(root, file.path), contents: file.contents }))
+    .filter(file => writes.has(file.path))
+    .sort((a, b) => Number(basename(a.path) === "SKILL.md") - Number(basename(b.path) === "SKILL.md"));
+  const drops = drift.filter(file => file.dropped).map(file => snapshots.get(file.path)!);
   const changeId = `${new Date().toISOString().replace(/[:.]/gu, "-")}-${randomUUID().slice(0, 8)}`;
   const backupDir = join(root, "skills", ".mono-agent-backups", changeId);
-  await ensureOwnedManagedDirectoryInside(root, backupDir, "Managed project-skill backup directory");
-
-  const skillTargets = BUNDLED_PROJECT_SKILLS.flatMap((skill) => {
-    const status = needsUpdate.find((entry) => entry.name === skill.name);
-    return status === undefined ? [] : [{ path: status.path, contents: skill.contents, name: skill.name }];
-  });
-  const retiredStatus = before.statuses.find((entry) =>
-    entry.status === "retired-managed" || entry.status === "retired-missing");
-  const manifestPath = join(root, PROJECT_SKILL_MANIFEST_PATH);
-  const manifestContents = `${JSON.stringify(desiredManifest(), null, 2)}\n`;
-  const snapshots = new Map<string, ManagedFileSnapshot>();
-  const snapshotTargets = [
-    ...skillTargets,
-    ...(retiredStatus === undefined ? [] : [{ path: retiredStatus.path, contents: "", name: retiredStatus.name }]),
-    { path: manifestPath, contents: manifestContents, name: "manifest" },
-  ];
-  for (const target of snapshotTargets) {
-    snapshots.set(target.path, await snapshotManagedFile(root, target.path));
+  ensureOwnedManagedDirectoryInside(root, backupDir, "Managed project-skill backup directory");
+  for (const { path } of [...drift, ledger]) {
+    const snapshot = snapshots.get(path)!;
+    if (snapshot.contents === undefined) continue;
+    const backup = join(backupDir, relative(join(root, "skills"), path));
+    ensureOwnedManagedDirectoryInside(root, dirname(backup), "Managed project-skill backup directory");
+    writeNewManagedFileSync(root, backup, snapshot.contents, snapshotMode(snapshot));
   }
-  const afterSnapshots = await checkManagedProjectSkills(root);
-  if (!isDeepStrictEqual(afterSnapshots, before)) {
-    throw new Error("Managed project skills changed while the update was being prepared. No files were written; retry from the current copies.");
-  }
-
-  for (const status of needsUpdate) {
-    const snapshot = snapshots.get(status.path)!;
-    if (snapshot.contents !== undefined) {
-      const backup = join(backupDir, status.name, "SKILL.md");
-      await ensureOwnedManagedDirectoryInside(root, dirname(backup), "Managed project-skill backup directory");
-      writeNewManagedFileSync(root, backup, snapshot.contents, snapshot.mode ?? 0o600);
-    }
-  }
-  const manifestSnapshot = snapshots.get(manifestPath)!;
-  if (manifestSnapshot.contents !== undefined) {
-    writeNewManagedFileSync(
-      root,
-      join(backupDir, ".mono-agent-managed.json"),
-      manifestSnapshot.contents,
-      manifestSnapshot.mode ?? 0o600,
-    );
-  }
+  // Inspection itself took verified snapshots. Do not adopt a newer baseline
+  // (even a ledger with equivalent parsed state) after the backups were made.
+  for (const snapshot of snapshots.values()) await verifySnapshot(root, snapshot);
 
   const updated: string[] = [];
   const removed: string[] = [];
-  const activated: Array<
-    | { readonly kind: "write"; readonly path: string; readonly contents: string }
-    | { readonly kind: "remove"; readonly path: string }
-  > = [];
+  const activated: { previous: ManagedFileSnapshot; current: ManagedFileSnapshot }[] = [];
+  const activate = async (path: string, contents: string) => {
+    ensureOwnedManagedDirectoryInside(root, dirname(path), "Managed project-skill directory");
+    await options.beforeActivate?.(path, contents);
+    const previous = snapshots.get(path)!;
+    const current = await atomicWriteManagedExact(root, previous, contents, snapshotMode(previous), options);
+    activated.push({ previous, current });
+  };
   try {
-    for (const target of skillTargets) {
-      await ensureOwnedManagedDirectoryInside(root, dirname(target.path), "Managed project-skill directory");
-      await options.beforeActivate?.(target.path, target.contents);
-      const snapshot = snapshots.get(target.path)!;
-      await atomicWriteManagedExact(
-        root,
-        target.path,
-        snapshot.contents,
-        target.contents,
-        snapshot.mode ?? 0o600,
-        options,
-      );
-      activated.push({ kind: "write", path: target.path, contents: target.contents });
+    for (const target of targets) {
+      await activate(target.path, target.contents);
       updated.push(target.path);
     }
-    if (retiredStatus?.status === "retired-managed") {
-      const snapshot = snapshots.get(retiredStatus.path)!;
-      await options.beforeRetire?.(retiredStatus.path);
-      removeManagedFileExactSync(
-        root,
-        retiredStatus.path,
-        snapshot.contents!,
-        snapshot.info,
-        "Retired managed project skill",
-      );
-      activated.push({ kind: "remove", path: retiredStatus.path });
-      removed.push(retiredStatus.path);
+    for (const previous of drops) {
+      if (previous.contents === undefined) continue;
+      await options.beforeRetire?.(previous.path);
+      removeManagedFileExactSync(root, previous.path, previous.contents, previous.info);
+      activated.push({ previous, current: { path: previous.path } });
+      removed.push(previous.path);
     }
-    await options.beforeActivate?.(manifestPath, manifestContents);
-    await atomicWriteManagedExact(
-      root,
-      manifestPath,
-      manifestSnapshot.contents,
-      manifestContents,
-      manifestSnapshot.mode ?? 0o600,
-      options,
-    );
-    activated.push({ kind: "write", path: manifestPath, contents: manifestContents });
+    await activate(ledger.path, desired.ledger.contents);
 
-    const after = await checkManagedProjectSkills(root);
-    if (!after.ok) {
+    const after = await inspectProjectSkills(root, desired);
+    if (!after.check.ok || !after.ledger.contents?.equals(Buffer.from(desired.ledger.contents))) {
       throw new Error("Managed project skill update did not verify.");
     }
-    return { ...after, updated, removed, backupDir };
+    // Dropped references no longer appear in either inventory after activation.
+    for (const { path } of drops) await verifySnapshot(root, { path });
+    return { ...after.check, updated, removed, backupDir };
   } catch (error) {
     const rollbackFailures: string[] = [];
-    for (const activatedFile of [...activated].reverse()) {
-      const snapshot = snapshots.get(activatedFile.path)!;
+    for (const { previous, current } of activated.reverse()) {
       try {
-        if (activatedFile.kind === "remove") {
-          await atomicWriteManagedExact(
-            root,
-            snapshot.path,
-            undefined,
-            snapshot.contents!,
-            snapshot.mode ?? 0o600,
-          );
+        if (previous.contents === undefined) {
+          removeManagedFileExactSync(root, current.path, current.contents!, current.info!);
         } else {
-          await restoreManagedFile(root, snapshot, activatedFile.contents);
+          await atomicWriteManagedExact(root, current, previous.contents, snapshotMode(previous));
         }
       } catch (rollbackError) {
-        rollbackFailures.push(`${activatedFile.path}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+        rollbackFailures.push(`${current.path}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
     if (rollbackFailures.length > 0) {
@@ -531,81 +438,43 @@ async function updateManagedProjectSkillsUnlocked(
   }
 }
 
-async function readManifest(path: string): Promise<ManagedSkillManifest | undefined> {
-  const contents = await readOptional(path);
-  if (contents === undefined) return undefined;
-  try {
-    const parsed = JSON.parse(contents) as Partial<ManagedSkillManifest>;
-    if (parsed.schema !== "mono-agent.managed-project-skills.v1" || typeof parsed.version !== "string") {
-      return undefined;
-    }
-    if (typeof parsed.skills !== "object" || parsed.skills === null) return undefined;
-    return parsed as ManagedSkillManifest;
-  } catch {
-    return undefined;
-  }
-}
-
-async function readOptional(path: string): Promise<string | undefined> {
-  const snapshot = await readManagedSnapshot(path, "read");
-  return snapshot?.contents.toString("utf8");
-}
-
-function readManagedSnapshot(path: string, operation: string): ReturnType<typeof readVerifiedFile> {
-  return readVerifiedFile(path, {
-    validate: (details) => assertManagedFileInfo(details, path),
-    changedError: () => new Error(`Managed project skill changed while it was being ${operation}: ${path}`),
-  });
-}
-
 async function canonicalManagedRoot(cwd: string): Promise<string> {
   const root = await realpath(resolve(cwd));
   assertManagedDirectoryInfo(await lstat(root), root, "Agent folder");
   return root;
 }
 
-async function inspectManagedFileInside(root: string, path: string, label: string): Promise<string> {
-  const canonicalRoot = await canonicalManagedRoot(root);
-  const absolute = resolve(path);
-  assertManagedPathInside(canonicalRoot, absolute, label);
-  const segments = relative(canonicalRoot, absolute).split(sep).filter((segment) => segment.length > 0);
-  if (segments.length === 0) throw new Error(`${label} must name a file inside the agent folder.`);
-  let parent = canonicalRoot;
-  for (const segment of segments.slice(0, -1)) {
-    parent = join(parent, segment);
-    let info: Stats;
-    try {
-      info = await lstat(parent);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return absolute;
-      throw error;
-    }
-    assertManagedDirectoryInfo(info, parent, `${label} parent`);
-  }
-  try {
-    assertManagedFileInfo(await lstat(absolute), absolute);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  return absolute;
+class ManagedCaseAliasError extends Error {}
+
+// Only compare names in the immediate parent. Never inspect a sibling's type,
+// descend into its directory, or infer ownership from directory contents.
+function assertNoCaseAlias(parent: string, segment: string): void {
+  const alias = readdirSync(parent).find(entry => entry !== segment && entry.toLowerCase() === segment.toLowerCase());
+  if (alias !== undefined) throw new ManagedCaseAliasError(`Case collision with ${join(parent, alias)}`);
 }
 
-async function ensureOwnedManagedDirectoryInside(root: string, path: string, label: string): Promise<string> {
-  const canonicalRoot = await canonicalManagedRoot(root);
-  const absolute = resolve(path);
-  assertManagedPathInside(canonicalRoot, absolute, label);
-  const segments = relative(canonicalRoot, absolute).split(sep).filter((segment) => segment.length > 0);
-  let current = canonicalRoot;
-  for (const segment of segments) {
+function checkManagedDirectoryChain(root: string, path: string, label: string, action: "inspect" | "create" | "require"): boolean {
+  if (realpathSync(root) !== root) throw new Error(`Managed agent folder changed: ${root}`);
+  assertManagedDirectoryInfo(lstatSync(root), root, "Agent folder");
+  assertManagedPathInside(root, path, label);
+  let current = root;
+  for (const segment of relative(root, path).split(sep).filter(Boolean)) {
+    assertNoCaseAlias(current, segment);
     current = join(current, segment);
-    try {
-      await mkdir(current, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    let info = lstatSync(current, { throwIfNoEntry: false });
+    if (!info) {
+      if (action === "inspect") return false;
+      if (action === "create") mkdirSync(current, { mode: 0o700 });
+      info = lstatSync(current);
     }
-    assertManagedDirectoryInfo(await lstat(current), current, label);
+    assertManagedDirectoryInfo(info, current, label);
   }
-  return absolute;
+  return true;
+}
+
+function ensureOwnedManagedDirectoryInside(root: string, path: string, label: string): string {
+  checkManagedDirectoryChain(root, path, label, "create");
+  return path;
 }
 
 function inspectManagedFileInsideSync(
@@ -614,26 +483,16 @@ function inspectManagedFileInsideSync(
   label: string,
   allowMissingTarget: boolean,
 ): string {
-  const canonicalRoot = realpathSync(resolve(root));
   const absolute = resolve(path);
-  assertManagedPathInside(canonicalRoot, absolute, label);
-  const segments = relative(canonicalRoot, absolute).split(sep).filter((segment) => segment.length > 0);
-  if (segments.length === 0) throw new Error(`${label} must name a file inside the agent folder.`);
-  assertManagedDirectoryInfo(lstatSync(canonicalRoot), canonicalRoot, "Agent folder");
-  let parent = canonicalRoot;
-  for (const segment of segments.slice(0, -1)) {
-    parent = join(parent, segment);
-    assertManagedDirectoryInfo(lstatSync(parent), parent, `${label} parent`);
-  }
-  try {
-    assertManagedFileInfo(lstatSync(absolute), absolute);
-  } catch (error) {
-    if (!allowMissingTarget || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
+  checkManagedDirectoryChain(root, dirname(absolute), `${label} parent`, "require");
+  assertNoCaseAlias(dirname(absolute), basename(absolute));
+  const info = lstatSync(absolute, { throwIfNoEntry: false });
+  if (info) assertManagedFileInfo(info, absolute);
+  else if (!allowMissingTarget) throw new Error(`${label} is missing: ${absolute}`);
   return absolute;
 }
 
-function writeNewManagedFileSync(root: string, path: string, contents: string, mode: number): void {
+function writeNewManagedFileSync(root: string, path: string, contents: Buffer, mode: number): void {
   const securePath = inspectManagedFileInsideSync(root, path, "Managed project-skill backup", true);
   let handle: number | undefined;
   try {
@@ -642,7 +501,7 @@ function writeNewManagedFileSync(root: string, path: string, contents: string, m
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
       mode,
     );
-    writeFileSync(handle, contents, "utf8");
+    writeFileSync(handle, contents);
     fchmodSync(handle, mode);
     fsyncSync(handle);
   } finally {
@@ -665,105 +524,97 @@ function assertManagedDirectoryInfo(info: Stats, path: string, label: string): v
 
 function assertManagedPathInside(root: string, path: string, label: string): void {
   const rel = relative(resolve(root), resolve(path));
-  if (rel === ".." || rel.startsWith(`..${sep}`)) {
+  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) {
     throw new Error(`${label} must stay inside the agent folder: ${path}`);
   }
 }
 
 async function snapshotManagedFile(root: string, path: string): Promise<ManagedFileSnapshot> {
-  await inspectManagedFileInside(root, path, "Managed project skill");
-  const snapshot = await readManagedSnapshot(path, "snapshotted");
-  return snapshot === undefined
-    ? { path }
-    : {
-        path,
-        contents: snapshot.contents.toString("utf8"),
-        mode: Number(snapshot.details.mode & 0o777n),
-        info: snapshot.details,
-      };
+  if (!checkManagedDirectoryChain(root, dirname(path), "Managed project skill parent", "inspect")) return { path };
+  assertNoCaseAlias(dirname(path), basename(path));
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return { path };
+  assertManagedFileInfo(info, path);
+  const snapshot = await readVerifiedFile(path, {
+    validate: details => assertManagedFileInfo(details, path),
+    changedError: () => new Error(`Managed project skill changed during inspection: ${path}`),
+  });
+  if (!snapshot) throw new Error(`Managed project skill disappeared during inspection: ${path}`);
+  return { path, contents: snapshot.contents, info: snapshot.details };
 }
 
-async function restoreManagedFile(
-  root: string,
-  snapshot: ManagedFileSnapshot,
-  expectedCurrent: string,
-): Promise<void> {
-  if (snapshot.contents === undefined) {
-    removeManagedFileExactSync(root, snapshot.path, expectedCurrent);
-    return;
+function snapshotMode(snapshot: ManagedFileSnapshot): number {
+  return snapshot.info === undefined ? 0o600 : Number(snapshot.info.mode & 0o777n);
+}
+
+async function verifySnapshot(root: string, expected: ManagedFileSnapshot): Promise<void> {
+  const actual = await snapshotManagedFile(root, expected.path);
+  if (expected.contents === undefined) {
+    if (actual.contents === undefined) return;
+    throw new Error(`Refusing to overwrite a concurrently created managed project skill: ${expected.path}`);
   }
-  await atomicWriteManagedExact(
-    root,
-    snapshot.path,
-    expectedCurrent,
-    snapshot.contents,
-    snapshot.mode ?? 0o600,
-  );
+  if (actual.contents === undefined || !actual.contents.equals(expected.contents)
+    || !sameManagedBigIntMetadata(actual.info, expected.info)) {
+    throw new Error(`Refusing to overwrite a concurrently edited managed project skill: ${expected.path}`);
+  }
 }
 
 async function atomicWriteManagedExact(
   root: string,
-  path: string,
-  expected: string | undefined,
-  contents: string,
-  mode = 0o600,
+  expected: ManagedFileSnapshot,
+  contents: string | Buffer,
+  mode: number,
   hooks: Pick<UpdateManagedProjectSkillsOptions, "beforeTargetClaim" | "beforePublish"> = {},
-): Promise<void> {
-  const secureParent = await ensureOwnedManagedDirectoryInside(root, dirname(path), "Managed project-skill directory");
-  const securePath = join(secureParent, basename(path));
-  const temporary = join(secureParent, `.${randomUUID()}.mono-agent-tmp`);
-  const initialInfo = await managedFileInfo(root, securePath, expected);
-  const secureTemporary = inspectManagedFileInsideSync(root, temporary, "Managed project-skill temporary file", true);
+): Promise<ManagedFileSnapshot> {
+  const { path } = expected;
+  const temporary = join(dirname(path), `.${randomUUID()}.mono-agent-tmp`);
+  const recheck = () => { inspectManagedFileInsideSync(root, path, "Managed project skill", true); };
+  await verifySnapshot(root, expected);
+  inspectManagedFileInsideSync(root, temporary, "Managed project-skill temporary file", true);
+  let staged: BigIntStats | undefined;
   await secureFileReplace({
-    path: securePath,
-    temporaryPath: secureTemporary,
+    path,
+    temporaryPath: temporary,
     contents,
     mode,
-    validateTemporary: (details) => assertManagedFileInfo(details, secureTemporary),
+    validateTemporary: (details) => {
+      assertManagedFileInfo(details, temporary);
+      staged = details;
+    },
     target: {
-      expected: expected === undefined
+      expected: expected.contents === undefined
         ? { kind: "missing" }
         : {
             kind: "present",
-            validate: (candidate, moved) => managedReplacementMatches(candidate, expected, initialInfo, moved),
-            invalidError: () => new Error(
-              `Refusing to overwrite a concurrently edited managed project skill: ${securePath}`,
-            ),
+            validate: (candidate, moved) => {
+              inspectManagedFileInsideSync(root, candidate, "Managed project skill", false);
+              return managedReplacementMatches(candidate, expected.contents, expected.info, moved);
+            },
+            invalidError: () => new Error(`Refusing to overwrite a concurrently edited managed project skill: ${path}`),
           },
       recovery: "restore-previous",
-      ...(expected === undefined ? {} : { beforeClaim: () => hooks.beforeTargetClaim?.(securePath) }),
-      beforePublish: (_targetPath, temporaryPath) => hooks.beforePublish?.(securePath, temporaryPath),
-      makeError: ({ cause, recoveryPaths }) => managedPublicationError(securePath, cause, recoveryPaths),
+      beforeClaim: async () => { await hooks.beforeTargetClaim?.(path); recheck(); },
+      beforePublish: async () => { await hooks.beforePublish?.(path, temporary); recheck(); },
+      beforeRestore: recheck,
+      makeError: ({ cause, recoveryPaths }) => managedPublicationError(path, cause, recoveryPaths),
     },
   });
-}
-
-async function managedFileInfo(
-  root: string,
-  path: string,
-  expected: string | undefined,
-): Promise<BigIntStats | undefined> {
-  await inspectManagedFileInside(root, path, "Managed project skill");
-  const snapshot = await readManagedSnapshot(path, "prepared for replacement");
-  if (snapshot === undefined) {
-    if (expected === undefined) return undefined;
-    throw new Error(`Refusing to overwrite a concurrently edited managed project skill: ${path}`);
+  // Pin rollback to the inode we actually published, not a later replacement
+  // that happens to have the same bytes.
+  recheck();
+  const info = lstatSync(path, { bigint: true });
+  if (staged?.dev !== info.dev || staged.ino !== info.ino) {
+    throw new Error(`Published managed project skill changed and was left untouched: ${path}`);
   }
-  if (expected === undefined) {
-    throw new Error(`Refusing to overwrite a concurrently created managed project skill: ${path}`);
-  }
-  if (snapshot.contents.toString("utf8") !== expected) {
-    throw new Error(`Refusing to overwrite a concurrently edited managed project skill: ${path}`);
-  }
-  return snapshot.details;
+  return { path, contents: Buffer.from(contents), info };
 }
 
 // Keep this validator synchronous so the shared publisher's final proof and
 // unlink stay adjacent; pathname races are retained at named recovery paths.
 function managedReplacementMatches(
   path: string,
-  expected: string,
-  initialInfo: BigIntStats | undefined,
+  expected: Buffer,
+  initialInfo: BigIntStats,
   moved = false,
 ): boolean {
   let sourceHandle: number | undefined;
@@ -774,11 +625,10 @@ function managedReplacementMatches(
     );
     const openedBefore = fstatSync(sourceHandle, { bigint: true });
     assertManagedFileInfo(openedBefore, path);
-    const current = readFileSync(sourceHandle, "utf8");
+    const current = readFileSync(sourceHandle);
     const openedAfter = fstatSync(sourceHandle, { bigint: true });
     const named = lstatSync(path, { bigint: true });
-    return current === expected
-      && initialInfo !== undefined
+    return current.equals(expected)
       && (moved
         ? sameMovedManagedBigIntMetadata(initialInfo, openedBefore)
         : sameManagedBigIntMetadata(initialInfo, openedBefore))
@@ -802,34 +652,15 @@ function managedPublicationError(path: string, cause: unknown, recoveryPaths: re
 function removeManagedFileExactSync(
   root: string,
   path: string,
-  expectedContents: string,
-  expectedInfo?: BigIntStats,
+  expectedContents: Buffer,
+  expectedInfo: BigIntStats,
   label = "Managed project skill",
 ): void {
   const securePath = inspectManagedFileInsideSync(root, path, label, false);
-  let sourceHandle: number | undefined;
-  try {
-    sourceHandle = openSync(
-      securePath,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-    );
-    const openedBefore = fstatSync(sourceHandle, { bigint: true });
-    assertManagedFileInfo(openedBefore, securePath);
-    const current = readFileSync(sourceHandle, "utf8");
-    const openedAfter = fstatSync(sourceHandle, { bigint: true });
-    const named = lstatSync(securePath, { bigint: true });
-    if (
-      current !== expectedContents
-      || (expectedInfo !== undefined && !sameManagedBigIntMetadata(expectedInfo, openedBefore))
-      || !sameManagedBigIntMetadata(openedBefore, openedAfter)
-      || !sameManagedBigIntMetadata(openedAfter, named)
-    ) {
-      throw new Error(`${label} changed unexpectedly and was left untouched: ${path}`);
-    }
-    unlinkSync(securePath);
-  } finally {
-    if (sourceHandle !== undefined) closeSync(sourceHandle);
+  if (!managedReplacementMatches(securePath, expectedContents, expectedInfo)) {
+    throw new Error(`${label} changed unexpectedly and was left untouched: ${path}`);
   }
+  unlinkSync(securePath);
 }
 
 function assertManagedFileInfo(info: Stats | BigIntStats, path: string): void {
@@ -846,14 +677,7 @@ function assertManagedFileInfo(info: Stats | BigIntStats, path: string): void {
 }
 
 function sameManagedBigIntMetadata(left: BigIntStats, right: BigIntStats): boolean {
-  return left.dev === right.dev
-    && left.ino === right.ino
-    && left.uid === right.uid
-    && left.nlink === right.nlink
-    && left.mode === right.mode
-    && left.size === right.size
-    && left.mtimeNs === right.mtimeNs
-    && left.ctimeNs === right.ctimeNs;
+  return sameMovedManagedBigIntMetadata(left, right) && left.ctimeNs === right.ctimeNs;
 }
 
 function sameMovedManagedBigIntMetadata(left: BigIntStats, right: BigIntStats): boolean {
@@ -867,7 +691,7 @@ function sameMovedManagedBigIntMetadata(left: BigIntStats, right: BigIntStats): 
 }
 
 async function withManagedProjectSkillLock<T>(root: string, operation: () => Promise<T>): Promise<T> {
-  const skillsDir = await ensureOwnedManagedDirectoryInside(root, join(root, "skills"), "Managed project-skills directory");
+  const skillsDir = ensureOwnedManagedDirectoryInside(root, join(root, "skills"), "Managed project-skills directory");
   const lockPath = join(skillsDir, ".mono-agent-managed.lock");
   const contents = `${JSON.stringify({
     schema: "mono-agent.managed-project-skills-lock.v1",
@@ -891,7 +715,7 @@ async function withManagedProjectSkillLock<T>(root: string, operation: () => Pro
       }
       throw error;
     }
-    writeFileSync(handle, contents, "utf8");
+    writeFileSync(handle, contents);
     fchmodSync(handle, 0o600);
     fsyncSync(handle);
     const info = fstatSync(handle, { bigint: true });
@@ -903,17 +727,16 @@ async function withManagedProjectSkillLock<T>(root: string, operation: () => Pro
   } finally {
     if (handle !== undefined) closeSync(handle);
     if (identity !== undefined) {
-      removeManagedFileExactSync(root, lockPath, contents, identity, "Managed project-skill lock");
+      removeManagedFileExactSync(root, lockPath, Buffer.from(contents), identity, "Managed project-skill lock");
     }
   }
 }
 
 export async function managedProjectSkillsExist(cwd: string): Promise<boolean> {
-  try {
-    const root = await canonicalManagedRoot(cwd);
-    const path = await inspectManagedFileInside(root, join(root, PROJECT_SKILL_MANIFEST_PATH), "Managed project-skill manifest");
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
-  }
+  const root = await realpath(resolve(cwd));
+  const path = join(root, PROJECT_SKILL_MANIFEST_PATH);
+  if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return false;
+  checkManagedDirectoryChain(root, dirname(path), "Managed project-skill manifest parent", "require");
+  assertNoCaseAlias(dirname(path), basename(path));
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }

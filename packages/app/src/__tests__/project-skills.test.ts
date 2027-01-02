@@ -34,17 +34,26 @@ async function scaffold(): Promise<string> {
   return dir;
 }
 
+async function v1Ledger(dir: string, version: string) {
+  const skills: Record<string, { sha256: string }> = {};
+  for (const name of ["mono-agent-memory", "mono-agent-browser", "mono-agent-visuals"]) {
+    const bytes = await readFile(join(dir, "skills", name, "SKILL.md"));
+    skills[name] = { sha256: createHash("sha256").update(bytes).digest("hex") };
+  }
+  return { schema: "mono-agent.managed-project-skills.v1", version, skills };
+}
+
 async function installLegacy(
   dir: string,
   options: { readonly file?: string | false; readonly manifest?: boolean } = {},
 ): Promise<string> {
   const path = join(dir, "skills", RETIRED, "SKILL.md");
   const manifestPath = join(dir, PROJECT_SKILL_MANIFEST_PATH);
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
-    version: string;
-    skills: Record<string, { sha256: string }>;
-  };
-  manifest.version = "1.2.0";
+  // Exercise active replacement alongside retirement with truly older bytes.
+  for (const name of ["mono-agent-memory", "mono-agent-browser", "mono-agent-visuals"]) {
+    await writeFile(join(dir, "skills", name, "SKILL.md"), `# Earlier ${name} instructions\n`);
+  }
+  const manifest = await v1Ledger(dir, "1.2.0");
   if (options.manifest !== false) {
     manifest.skills[RETIRED] = { sha256: createHash("sha256").update(LEGACY_BODY).digest("hex") };
   }
@@ -91,14 +100,78 @@ describe("managed project skills", () => {
     expect(visuals).toContain("Sound starts after a tap");
     expect(visuals).toContain('navigator.wakeLock.request("screen")');
     const manifest = JSON.parse(await readFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), "utf8"));
-    expect(manifest.skills["mono-agent-visuals"].sha256).toBe(createHash("sha256").update(visuals).digest("hex"));
+    expect(manifest.schema).toBe("mono-agent.managed-project-skills.v2");
+    expect(manifest.skills["mono-agent-visuals"].files["SKILL.md"]).toBe(createHash("sha256").update(visuals).digest("hex"));
   });
+
+  it("checks a clean v1 installation read-only and migrates just the ledger once", async () => {
+    const dir = await scaffold();
+    const path = join(dir, PROJECT_SKILL_MANIFEST_PATH);
+    const ledger = await v1Ledger(dir, "2.5.0");
+    const original = JSON.stringify(ledger);
+    await writeFile(path, original);
+    const cores = async () => Promise.all(Object.keys(ledger.skills).map(async name => {
+      const file = join(dir, "skills", name, "SKILL.md");
+      const { ino, mtimeNs } = await stat(file, { bigint: true });
+      return { ino, mtimeNs, bytes: await readFile(file) };
+    }));
+    const before = await cores();
+    const prior = await stat(path, { bigint: true });
+    expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
+    await initMonoAgentFolder({ dir });
+    expect(await stat(path, { bigint: true })).toMatchObject({ ino: prior.ino, mtimeNs: prior.mtimeNs });
+    const update = await updateManagedProjectSkills(dir);
+    expect(update).toMatchObject({ ok: true, updated: [], removed: [] });
+    expect(await readdir(update.backupDir!)).toEqual([".mono-agent-managed.json"]);
+    expect(await readFile(join(update.backupDir!, ".mono-agent-managed.json"), "utf8")).toBe(original);
+    expect(JSON.parse(await readFile(path, "utf8")).schema).toBe("mono-agent.managed-project-skills.v2");
+    const migrated = await stat(path, { bigint: true });
+    expect((await updateManagedProjectSkills(dir)).backupDir).toBeUndefined();
+    expect(await stat(path, { bigint: true })).toMatchObject({ ino: migrated.ino, mtimeNs: migrated.mtimeNs });
+    expect(await cores()).toEqual(before);
+  });
+
+  it.each(["2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0", "2.5.0"])(
+    "reconciles v1 %s with retirement and preserves every current core", async version => {
+      const dir = await scaffold();
+      const browser = join(dir, "skills", "mono-agent-browser", "SKILL.md");
+      const visuals = join(dir, "skills", "mono-agent-visuals", "SKILL.md");
+      if (version === "2.1.0") await writeFile(browser, "# Previous browser instructions\n");
+      if (["2.3.0", "2.4.0"].includes(version)) await writeFile(visuals, "# Previous visuals instructions\n");
+      const manifest = await v1Ledger(dir, version);
+      if (version === "2.0.0") {
+        delete manifest.skills["mono-agent-browser"];
+        await rm(browser);
+      }
+      if (version < "2.3.0") {
+        delete manifest.skills["mono-agent-visuals"];
+        await rm(visuals);
+      }
+      const retired = join(dir, "skills", RETIRED, "SKILL.md");
+      await mkdir(join(dir, "skills", RETIRED));
+      await writeFile(retired, LEGACY_BODY);
+      manifest.skills[RETIRED] = { sha256: createHash("sha256").update(LEGACY_BODY).digest("hex") };
+      await writeFile(join(dir, PROJECT_SKILL_MANIFEST_PATH), JSON.stringify(manifest));
+      const current = [join(dir, "skills", "mono-agent-memory", "SKILL.md")];
+      if (version >= "2.2.0") current.push(browser);
+      if (version === "2.5.0") current.push(visuals);
+      const metadata = async () => Promise.all(current.map(async path => {
+        const { ino, mtimeNs } = await stat(path, { bigint: true });
+        return { ino, mtimeNs, contents: await readFile(path, "utf8") };
+      }));
+      const before = await metadata();
+      const result = await updateManagedProjectSkills(dir);
+      expect(result.ok).toBe(true);
+      expect(result.updated).toHaveLength(3 - current.length);
+      expect(result.removed).toEqual([expect.stringContaining(`${RETIRED}/SKILL.md`)]);
+      expect(await metadata()).toEqual(before);
+    },
+  );
 
   async function previousBundle(version: "2.0.0" | "2.2.0" = "2.0.0") {
     const dir = await scaffold();
     const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
-    const manifest = JSON.parse(await readFile(ledger, "utf8"));
-    manifest.version = version;
+    const manifest = await v1Ledger(dir, version);
     delete manifest.skills["mono-agent-visuals"];
     const visuals = join(dir, "skills", "mono-agent-visuals");
     await rm(visuals, { recursive: true });
@@ -150,12 +223,11 @@ describe("managed project skills", () => {
   it.each(["2.3.0", "2.4.0"])("rewrites only the changed visuals guide from the %s bundle", async (version) => {
     const dir = await scaffold();
     const ledger = join(dir, PROJECT_SKILL_MANIFEST_PATH);
-    const manifest = JSON.parse(await readFile(ledger, "utf8"));
+    const manifest = await v1Ledger(dir, version);
     const visualsFile = join(dir, "skills", "mono-agent-visuals", "SKILL.md");
     const older = (await readFile(visualsFile, "utf8")).replace(/version: [\d.]+/u, `version: ${version}`).replace(/ Sound starts after a tap.*$/mu, "");
     await writeFile(visualsFile, older);
-    manifest.version = version;
-    manifest.skills["mono-agent-visuals"].sha256 = createHash("sha256").update(older).digest("hex");
+    manifest.skills["mono-agent-visuals"]!.sha256 = createHash("sha256").update(older).digest("hex");
     await writeFile(ledger, JSON.stringify(manifest));
     const browserFile = join(dir, "skills", "mono-agent-browser", "SKILL.md");
     const original = await stat(browserFile);

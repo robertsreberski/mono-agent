@@ -1404,6 +1404,39 @@ describe("pi MCP tool helpers", () => {
     expect(result.content[0].text).not.toContain("name: research");
   });
 
+  it.each(["default", "separate-denied", "separate-allowed"])(
+    "resolves references with Read after ReadSkill without granting new read roots (%s)", async layout => {
+      const root = tempWorkspace();
+      const skillsRoot = join(root, "skills");
+      const skill = join(skillsRoot, "research");
+      const pointer = "references/guide.md";
+      mkdirSync(join(skill, "references"), { recursive: true });
+      writeFileSync(join(skill, "SKILL.md"), `---\nname: research\n---\nRead ${pointer} when needed.`);
+      writeFileSync(join(skill, pointer), "REFERENCE_ONLY_SENTINEL");
+      const cwd = layout === "default" ? root : tempWorkspace();
+      updateToolContext(ctx, { workspace: cwd });
+      const tools = getPiBuiltinTools(["Read"], {
+        ctx, cwd, skillsRoot, skillNames: ["research"],
+        ...(layout === "default" ? {} : { sandboxPolicy: failClosedSandboxPolicy({
+          root: cwd, readableRoots: layout === "separate-allowed" ? [cwd, skillsRoot] : [cwd],
+        }) }),
+      });
+      const readSkill = tools.find((tool: any) => tool.name === "ReadSkill");
+      const body = (await readSkill.execute("ReadSkill:reference", { name: "research" })).content[0].text;
+      expect(body).toContain(pointer);
+      expect(body).not.toContain("REFERENCE_ONLY_SENTINEL");
+      const directory = /^Skill directory: (.+)$/mu.exec(body)?.[1];
+      expect(directory).toBe(skill);
+      const read = tools.find((tool: any) => tool.name === "Read");
+      const pending = read.execute("Read:reference", { file_path: join(directory!, pointer) });
+      if (layout === "separate-denied") {
+        await expect(pending).rejects.toThrow(/Path not allowed/u);
+      } else {
+        expect((await pending).content[0].text).toContain("REFERENCE_ONLY_SENTINEL");
+      }
+    },
+  );
+
   it("creates ReadSkill for a subagent-shaped allowlist that never names it", () => {
     // Load-bearing for subagent skill inheritance: a profile enumerates its tools
     // explicitly (`["Bash","Read","Glob","Grep"]`) and would never think to list
