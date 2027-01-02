@@ -431,7 +431,8 @@ function script(source: string): ScriptChild {
   const notify = (): void => { for (const listener of [...listeners]) listener(); };
   child.stdout.on("data", (chunk) => { stdout += String(chunk); notify(); });
   child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-  const exitedPromise = new Promise<void>((resolvePromise) => child.once("exit", () => {
+  // A child can exit before its final stdout or stderr chunk is delivered.
+  const exitedPromise = new Promise<void>((resolvePromise) => child.once("close", () => {
     exited = true;
     notify();
     resolvePromise();
@@ -600,7 +601,7 @@ async function childAttempt(root: string, home: string): Promise<"owned" | "conf
     child.stdout.on("data", (chunk) => { stdout += String(chunk); });
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     child.once("error", rejectPromise);
-    child.once("exit", (code) => {
+    child.once("close", (code) => {
       if (code !== 0) rejectPromise(new Error(stderr || `child exited ${String(code)}`));
       else if (stdout.trim() === "owned") resolvePromise("owned");
       else if (stdout.trim() === "conflict") resolvePromise("conflict");
@@ -649,9 +650,9 @@ function spawnHolder(root: string, home: string): {
       if (String(chunk).includes("ready")) resolvePromise();
       else rejectPromise(new Error(`holder did not become ready: ${String(chunk)}`));
     });
-    child.once("exit", (code) => rejectPromise(new Error(stderr || `holder exited ${String(code)}`)));
+    child.once("close", (code) => rejectPromise(new Error(stderr || `holder exited ${String(code)}`)));
   });
-  const exited = new Promise<void>((resolvePromise) => child.once("exit", () => resolvePromise()));
+  const exited = new Promise<void>((resolvePromise) => child.once("close", () => resolvePromise()));
   return { process: child, ready, exited };
 }
 
