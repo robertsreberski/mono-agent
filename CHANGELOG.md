@@ -43,6 +43,8 @@
   or when an item fails or takes longer than 10 seconds, the item is a named
   line and the export still succeeds. Pictures export from the console's own
   copies while the agent is stopped.
+- Keep failed re-authentication messages visible in web console settings while
+  the previous sign-in is still in progress.
 
 ## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
 

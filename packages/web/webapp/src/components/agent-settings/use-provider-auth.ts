@@ -17,7 +17,7 @@ export function useProviderAuth(agent: AgentSummary) {
   const [inputValue, setInputValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [restarting, setRestarting] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | { readonly startError: string } | null>(null);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null>(null);
   const sessionRef = useRef<ProviderAuthSessionSnapshot | null>(null);
   const checkRef = useRef<ProviderAuthCheckSessionSnapshot | null>(null);
@@ -34,6 +34,11 @@ export function useProviderAuth(agent: AgentSummary) {
   const scopeKey = `${sourceId}:${agent.generation ?? "unknown"}`;
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
+
+  const clearAuthErrorOnPoll = () => {
+    // A failed start belongs to a different flow, not the one being polled.
+    setAuthError((current) => typeof current === "string" ? null : current);
+  };
 
   const beginOperation = (sessionRequest = false, replacement = false) => {
     const requestId = ++requestSequenceRef.current;
@@ -162,7 +167,7 @@ export function useProviderAuth(agent: AgentSummary) {
       timer = window.setTimeout(() => {
         void api.providerAuthSession(sourceId, expectedSessionId, controller.signal).then((next) => {
           if (controller.signal.aborted || scopeRef.current !== expectedScope || sessionRef.current?.id !== expectedSessionId || terminal(sessionRef.current.state)) return;
-          setAuthError(null);
+          clearAuthErrorOnPoll();
           adoptSession(next);
           if (!terminal(next.state)) poll();
         }).catch((caught) => {
@@ -170,7 +175,7 @@ export function useProviderAuth(agent: AgentSummary) {
           if (providerAuthResourceAbsent(caught)) {
             adoptSession(null);
             setSessionProvider(null);
-            setAuthError(null);
+            clearAuthErrorOnPoll();
             return;
           }
           setAuthError(caught instanceof Error ? caught.message : String(caught));
@@ -200,14 +205,14 @@ export function useProviderAuth(agent: AgentSummary) {
       timer = window.setTimeout(() => {
         void api.providerAuthCheck(sourceId, expectedCheckId, controller.signal).then((next) => {
           if (controller.signal.aborted || scopeRef.current !== expectedScope || checkRef.current?.id !== expectedCheckId || checkTerminal(checkRef.current.state)) return;
-          setAuthError(null);
+          clearAuthErrorOnPoll();
           adoptCheck(next);
           if (!checkTerminal(next.state)) poll();
         }).catch((caught) => {
           if (controller.signal.aborted || scopeRef.current !== expectedScope || checkRef.current?.id !== expectedCheckId || checkTerminal(checkRef.current.state)) return;
           if (providerAuthResourceAbsent(caught)) {
             adoptCheck(null);
-            setAuthError(null);
+            clearAuthErrorOnPoll();
             return;
           }
           setAuthError(caught instanceof Error ? caught.message : String(caught));
@@ -245,7 +250,7 @@ export function useProviderAuth(agent: AgentSummary) {
       if (mountedRef.current && lifecycleRef.current === lifecycle && scopeRef.current === requestScope
         && requestId === latestSessionRequestRef.current
         && requestId > latestSuccessfulStartRef.current) {
-        setAuthError(caught instanceof Error ? caught.message : String(caught));
+        setAuthError({ startError: caught instanceof Error ? caught.message : String(caught) });
       }
     } finally {
       finishOperation(requestId, requestScope);
@@ -356,5 +361,5 @@ export function useProviderAuth(agent: AgentSummary) {
   };
 
   const checkActive = check !== null && !checkTerminal(check.state);
-  return { status, statusRead, session, check, usage, usageLoading, usageRefreshing, usageFeedback, refreshUsage, sessionProvider, methodProvider, inputValue, setInputValue, busy, restarting, authError, inputRef, adoptSession, setSessionProvider, setMethodProvider, start, startCheck, cancelCheck, openFlow, submit, cancel, checkActive };
+  return { status, statusRead, session, check, usage, usageLoading, usageRefreshing, usageFeedback, refreshUsage, sessionProvider, methodProvider, inputValue, setInputValue, busy, restarting, authError: typeof authError === "string" ? authError : authError?.startError ?? null, inputRef, adoptSession, setSessionProvider, setMethodProvider, start, startCheck, cancelCheck, openFlow, submit, cancel, checkActive };
 }
