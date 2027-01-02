@@ -59,7 +59,12 @@ function visualsGuide(source: string): string {
 }
 
 const GUIDE = visualsGuide(await commands.visualsGuideSource());
-const EXAMPLES = [...GUIDE.matchAll(/```html\n([\s\S]*?)```/gu)].map((match, index) => {
+/** Where each reference file starts in the guide: everything before the first is the core. */
+const REFERENCE_FILES = [...GUIDE.matchAll(/^ {2}"(references\/[\w-]+\.md)": `/gmu)].map((match) => [match[1]!, match.index] as const);
+const fileAt = (at: number) => REFERENCE_FILES.filter(([, start]) => start < at).at(-1)?.[0] ?? "SKILL.md";
+const EXAMPLE_BLOCKS = [...GUIDE.matchAll(/```html\n([\s\S]*?)```/gu)];
+const EXAMPLE_FILES = EXAMPLE_BLOCKS.map((match) => fileAt(match.index));
+const EXAMPLES = EXAMPLE_BLOCKS.map((match, index) => {
   // Named by the bold line just above the block.
   const before = GUIDE.slice(0, match.index).trimEnd().split("\n").at(-1) ?? "";
   const name = /\*\*(.+?)[:.]?\*\*/u.exec(before)?.[1] ?? `example ${index + 1}`;
@@ -183,9 +188,39 @@ afterEach(async () => {
 
 describe("the guide's examples", { timeout: 30_000 }, () => {
   it("has an HTML example for every use case, each short enough to copy", () => {
-    // Two in the core and at least one in each of the five references.
+    // Two in the core and at least one in each of the five references: no file may lose all of its own.
+    const references = ["data-visual", "infographic", "deck", "lesson", "interactive-guide"].map((name) => `references/${name}.md`);
+    expect(REFERENCE_FILES.map(([file]) => file)).toEqual(references);
+    for (const file of ["SKILL.md", ...references]) {
+      const count = EXAMPLE_FILES.filter((each) => each === file).length;
+      expect([file, count >= (file === "SKILL.md" ? 2 : 1)]).toEqual([file, true]);
+    }
     expect(EXAMPLES.length).toBeGreaterThanOrEqual(9);
     for (const [name, html] of EXAMPLES) expect([name, html.split("\n").length <= 60]).toEqual([name, true]);
+  });
+});
+
+describe("what the gallery pages say", { timeout: 30_000 }, () => {
+  it("names the parts sheet's tab set by its own label", async () => {
+    const id = idFor(84);
+    await settled(id, await open(id, parts));
+    expect(await inside(id, `document.querySelector("[role=tablist]").getAttribute("aria-label")`)).toBe("Search in 0.44");
+  });
+
+  it("keeps the guide page's hint and takeaway true for the miss cost chosen", async () => {
+    const id = idFor(85);
+    await settled(id, await open(id, guide));
+    const read = `["now", "hint-text", "takeaway-text"].map((name) => document.getElementById(name).textContent)`;
+    const [before, hint, takeaway] = await inside<string[]>(id, read);
+    expect(before).toContain("338 ms");
+    expect(hint).toContain("Drag to 71%");
+    expect(takeaway).toContain("With Rank v2");
+    await commands.clickInReplyVisual(id, "button", "Rank v1, 210 ms");
+    const [after, faster, holds] = await inside<string[]>(id, read);
+    // 12% of 30 ms and 88% of 210 ms: under the 200 ms target already.
+    expect(after).toContain("188 ms");
+    expect(faster).toContain("under the target even at today's 12%");
+    expect(holds).toContain("above about 6%");
   });
 });
 
@@ -555,6 +590,45 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
         expect(copy.top as number).toBeGreaterThanOrEqual(box.panel);
       }
     }
+  });
+
+  it("makes every button it makes or takes as a choice type=button, so a page's own form is never submitted", async () => {
+    const id = idFor(80);
+    const html = `<form id="outer">${TABS}${STEPPER}<div class="quiz"><p>Pick</p><button data-right>Yes</button><button type="submit">No</button></div></form>`;
+    await settled(id, await open(id, html));
+    const before = await inside<{ types: string[][]; kinds: string[] }>(id, `(() => {
+      window.__samePage = true;
+      return {
+        types: [...document.querySelectorAll("#outer button")].map((button) => [button.textContent, button.type]),
+        kinds: [...document.querySelectorAll("[data-kit-as]")].map((box) => box.getAttribute("data-kit-as")),
+      };
+    })()`);
+    expect(before.kinds).toEqual(["tabs", "stepper", "quiz"]);
+    expect(before.types).toEqual(["Monthly", "Yearly", "Team", "Back", "Next", "Yes", "No"].map((name) => [name, "button"]));
+    await commands.clickInReplyVisual(id, "button", "No");
+    expect(await inside(id, `[document.querySelector(".quiz [role=status]").textContent, window.__samePage === true]`))
+      .toEqual(["Not quite. The answer is Yes.", true]);
+  });
+
+  it("tells the console a page whose only controls the kit made has controls, so its frame is a tab stop", async () => {
+    const id = idFor(81);
+    // The kit makes its controls before the host script reports whether the page has any.
+    const frame = await open(id, TABS);
+    await settled(id, frame);
+    expect(await inside(id, `document.querySelectorAll("[role=tab]").length`)).toBe(3);
+    expect(frame.tabIndex).toBe(0);
+    cleanup();
+    // The same markup left alone has none: the frame stays out of the tab order.
+    const off = idFor(82);
+    const plain = await open(off, TABS.replace(`class="tabs"`, `class="tabs" data-kit="off"`));
+    await settled(off, plain);
+    expect(plain.tabIndex).toBe(-1);
+  });
+
+  it("records a promise the page rejects and never handles as an error", async () => {
+    const id = idFor(83);
+    const state = await settled(id, await open(id, `<p>Plain</p><script>Promise.reject(new Error("Lost answer"));</script>`));
+    expect(state.errors).toEqual(["Unhandled rejection: Lost answer"]);
   });
 
   it("keeps long first and last x labels inside a chart on a narrow screen", async () => {

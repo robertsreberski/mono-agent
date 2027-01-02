@@ -126,7 +126,15 @@ describe("the design system", () => {
     // Only where the kit's style is live, and never on paper.
     expect(VISUAL_KIT_JS).toContain('document.querySelector("style[data-mono-visual-kit]") === null');
     expect(VISUAL_KIT_JS).toContain(`window.name === "${PAPER_FRAME_NAME}"`);
-    expect(VISUAL_KIT_JS).not.toMatch(/<\/script/iu);
+    // The element as shipped, host script and kit script together, cannot end early.
+    for (const whole of [false, true]) {
+      const preamble = replyVisualPreamble("plum", whole);
+      const open = "<script data-mono-visual data-theme=\"plum\">";
+      expect(preamble.endsWith("</script>")).toBe(true);
+      const shipped = preamble.slice(preamble.indexOf(open) + open.length, preamble.lastIndexOf("</script>"));
+      expect(shipped).toBe(`${VISUAL_FRAME_JS}\n${VISUAL_KIT_JS}`);
+      expect(shipped).not.toMatch(/<\/script/iu);
+    }
   });
 
   it("is plain ASCII, whatever a browser takes the page's encoding to be", () => {

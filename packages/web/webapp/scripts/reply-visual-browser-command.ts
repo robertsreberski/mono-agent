@@ -443,8 +443,9 @@ export const visualSound: BrowserCommand<[id: string, nth?: number]> = async (co
   })()`) as VisualSoundReport;
 
 /**
- * Errors inside visual frames: uncaught ones and `console.error`, recorded
- * from before any of the page's scripts run, in `window.__monoErrors`.
+ * Errors inside visual frames: uncaught ones, unhandled promise rejections
+ * and `console.error`, recorded from before any of the page's scripts run,
+ * in `window.__monoErrors`.
  * Installed once per page, for every visual frame.
  */
 const errorsRecorded = new WeakSet<object>();
@@ -453,6 +454,10 @@ const ERROR_RECORD = `(() => {
   const errors = [];
   Object.defineProperty(window, "__monoErrors", { value: errors });
   addEventListener("error", (event) => errors.push(String(event.message)));
+  addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    errors.push("Unhandled rejection: " + (reason instanceof Error ? reason.message : String(reason)));
+  });
   const original = console.error;
   console.error = (...args) => { errors.push(args.map(String).join(" ")); original.apply(console, args); };
 })();`;

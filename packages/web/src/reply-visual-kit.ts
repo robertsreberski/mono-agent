@@ -750,7 +750,8 @@ export const VISUAL_FRAME_JS = `(() => {
  * list, `.stepper` (two or more direct `section` children and nothing else)
  * shows one section at a time with Back, "n of m" and Next, and `.quiz` (a
  * direct `button[data-right]`) marks a choice right or wrong in words and
- * colour and then shows its `.why`.
+ * colour and then shows its `.why`. Every button it makes or takes as a
+ * choice is `type="button"`, so none submits a form around it.
  *
  * It runs in a fragment, where the kit's style is live, never in a whole
  * document, and only on exactly that markup: anything else with these class
@@ -927,6 +928,8 @@ export const VISUAL_KIT_JS = `(() => {
   };
   const quiz = (box, children) => {
     const choices = children.filter((child) => tag(child) === "button");
+    // A choice never submits a form the quiz sits in.
+    for (const choice of choices) choice.type = "button";
     const question = children.find((child) => tag(child) === "p" && !child.classList.contains("why"));
     box.setAttribute("role", "group");
     if (question !== undefined && unique(question) !== null) box.setAttribute("aria-labelledby", question.id);
@@ -954,6 +957,8 @@ export const VISUAL_KIT_JS = `(() => {
   // fails leaves the others working. A form (its controls shadow its properties) or a container with a
   // data-kit of its own, data-kit="off" included, is left alone. On paper a valid one is only marked
   // stacked, with its panels, so it reads top to bottom.
+  // The order matters: this listener is on the document, so it runs before the host script's on the window,
+  // and the controls the kit makes exist when that one tells the console whether the page has any.
   document.addEventListener("DOMContentLoaded", () => {
     for (const element of document.querySelectorAll("[id]")) {
       const own = Element.prototype.getAttribute.call(element, "id");
