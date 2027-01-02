@@ -58,7 +58,7 @@ const MEMORY_JOURNAL_INPUT_SCHEMA = z.object({
   ),
   timeZone: z.string().optional().describe("IANA time zone for the dates, such as Europe/Amsterdam."),
   limit: z.number().optional().describe(
-    `Entries per page, a whole number from 1 to ${MEMORY_JOURNAL_MAX_PAGE_SIZE} (default ${MEMORY_JOURNAL_DEFAULT_PAGE_SIZE}). A larger number returns ${MEMORY_JOURNAL_MAX_PAGE_SIZE}; use the cursor for the rest.`,
+    `Entries per page, a whole number from 1 to ${MEMORY_JOURNAL_MAX_PAGE_SIZE} (default ${MEMORY_JOURNAL_DEFAULT_PAGE_SIZE}). A larger number is treated as ${MEMORY_JOURNAL_MAX_PAGE_SIZE}. Long entries can make a page shorter; when a cursor is returned, use it for the rest.`,
   ),
   cursor: z.string().optional().describe("Cursor from the previous page. Send it alone, without the other fields."),
 }).strict();
