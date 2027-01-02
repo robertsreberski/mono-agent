@@ -687,6 +687,32 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     expect(boxes).toEqual([own, own]);
   });
 
+  it("treats a stepper or a tab set that also carries the class quiz as what its sections make it", async () => {
+    const id = idFor(102);
+    const widget = (kind: "tabs" | "stepper", classes: string) => `<div class="${classes}">${["A", "B"].map((name) =>
+      `<section${kind === "tabs" ? ` data-tab="${name}"` : ""}><p>Panel ${name}</p>${name === "B" ? "<p>A second line.</p>" : ""}</section>`).join("")}</div>`;
+    // Each mixed one next to the plain one it must match.
+    const html = widget("tabs", "tabs quiz") + widget("tabs", "tabs") + widget("stepper", "stepper quiz") + widget("stepper", "stepper");
+    await settled(id, await open(id, html));
+    const read = `[...document.querySelectorAll(".tabs, .stepper")].map((box) => {
+      const panels = [...box.querySelectorAll(":scope > section")];
+      return {
+        as: box.getAttribute("data-kit-as"), display: getComputedStyle(box).display, width: Math.round(box.getBoundingClientRect().width),
+        height: Math.round(box.getBoundingClientRect().height),
+        tops: new Set(panels.map((panel) => Math.round(panel.getBoundingClientRect().top - box.getBoundingClientRect().top))).size,
+        shown: panels.map((panel) => getComputedStyle(panel).visibility === "visible"),
+      };
+    })`;
+    const [mixedTabs, tabs, mixedStepper, stepper] = await inside<Record<string, unknown>[]>(id, read);
+    expect(tabs).toMatchObject({ as: "tabs", display: "grid", tops: 1, shown: [true, false] });
+    expect(stepper).toMatchObject({ as: "stepper", display: "grid", tops: 1, shown: [true, false] });
+    expect(mixedTabs).toEqual(tabs);
+    expect(mixedStepper).toEqual(stepper);
+    // And it steps as a stepper does.
+    await inside(id, `document.querySelector(".stepper.quiz > [data-kit-bar] > button:last-child").click()`);
+    expect((await inside<Record<string, unknown>[]>(id, read))[2]).toMatchObject({ tops: 1, shown: [false, true], height: stepper!.height });
+  });
+
   it("keeps every original panel in the set when the page reorders them, at the height the set had", async () => {
     const id = idFor(88);
     const html = `${TABS}${STEPPER}<script>addEventListener("load", () => {
@@ -807,6 +833,25 @@ describe("parts at awkward sizes", { timeout: 30_000 }, () => {
     expect(units[0]!.fill).toContain("80%");
     expect(units[1]!.tile).toMatch(/^(?:calc\()?(?:10%|14px)\)? 100%$/u);
     expect(units[1]!.fill).toContain("70%");
+  });
+
+  it("keeps each cell of a matrix in its quadrant when another of the four is hidden", async () => {
+    const id = idFor(101);
+    const matrix = (hidden: string) => `<div class="matrix" style="--x:'Effort';--y:'Impact'">${["A", "B", "C", "D"].map((name) =>
+      `<div${name === hidden ? " hidden" : ""}><b>${name}</b>Cell</div>`).join("")}</div>`;
+    await settled(id, await open(id, matrix("") + matrix("A") + matrix("C")));
+    const [all, withoutA, withoutC] = await inside<(number[] | null)[][]>(id, `[...document.querySelectorAll(".matrix")].map((matrix) => {
+      const box = matrix.getBoundingClientRect();
+      return [...matrix.children].map((cell) => {
+        const at = cell.getBoundingClientRect();
+        return at.width === 0 ? null : [Math.round(at.left - box.left), Math.round(at.top - box.top)];
+      });
+    })`);
+    // Top-left, top-right, bottom-left, bottom-right, in the order written.
+    const [a, b, c, d] = all as number[][];
+    expect([b![0]! > a![0]!, b![1] === a![1], c![0] === a![0], c![1]! > a![1]!, d![0] === b![0], d![1] === c![1]]).toEqual([true, true, true, true, true, true]);
+    expect(withoutA).toEqual([null, b, c, d]);
+    expect(withoutC).toEqual([a, b, null, d]);
   });
 
   it("keeps long first and last x labels inside a chart on a narrow screen", async () => {

@@ -34,6 +34,11 @@ import { VISUAL_PALETTE } from "./visual-palette.js";
 const PANEL = ":is(.tabs, .stepper)[data-kit-as] > [data-kit-panel]";
 /** Where `h1`, `h2` and `h3` take the kit's sizes: long pages, slides, options, a split and those panels. */
 const HEADED = `:where(.doc, .deck, .compare, .split, ${PANEL})`;
+/**
+ * A quiz the script has checked: enhanced, or stacked on paper, where the mark alone does not say which widget
+ * it is. A stepper or tab set whose page also gave it the class `quiz` is not one.
+ */
+const QUIZ = `.quiz:is([data-kit-as="quiz"], [data-kit-as="stacked"]:has(> button[data-right]))`;
 
 export const VISUAL_KIT_CSS = `@layer kit {
 /* Base, for every fragment. These rules, and the data parts after them, predate the design system: pages
@@ -208,6 +213,9 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 .matrix::before { content: var(--y, "") " \\2192"; grid-area: 1 / 1 / 3 / 2; writing-mode: vertical-rl; rotate: 180deg; }
 .matrix::after { content: var(--x, "") " \\2192"; grid-area: 3 / 2 / 4 / 4; padding-top: var(--space-1); }
 .matrix > * { min-width: 0; margin: 0; padding: var(--space-3); background-color: var(--surface-subtle); border: 1px solid transparent; border-radius: var(--radius-sm); }
+/* Each cell by its place in the markup, not by what is showing: a hidden quadrant leaves the others where they are. */
+.matrix > :nth-child(1) { grid-area: 1 / 2; } .matrix > :nth-child(2) { grid-area: 1 / 3; }
+.matrix > :nth-child(3) { grid-area: 2 / 2; } .matrix > :nth-child(4) { grid-area: 2 / 3; }
 .matrix > * > b { display: block; }
 .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: var(--space-3); }
 .compare > * { margin: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); }
@@ -255,9 +263,9 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 @media (pointer: coarse) { .tabs[data-kit-as="tabs"] > [data-kit-tabs] > button { min-width: 44px; } }
 .stepper[data-kit-as="stepper"] > [data-kit-bar] { display: flex; align-items: center; gap: var(--space-3); color: var(--text-soft); font-size: var(--text-md); }
 .stepper[data-kit-as="stepper"] > [data-kit-bar] > [aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.quiz[data-kit-as] { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); max-width: 68ch; }
-.quiz[data-kit-as] > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
-.quiz[data-kit-as] > .why { color: var(--text-soft); }
+${QUIZ} { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); max-width: 68ch; }
+${QUIZ} > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
+${QUIZ} > .why { color: var(--text-soft); }
 .quiz[data-kit-as="quiz"] > [data-kit-picked] { border-color: var(--danger); background: var(--danger-soft); }
 .quiz[data-kit-as="quiz"][data-kit-answered] > [data-right] { border-color: var(--success); background: color-mix(in srgb, var(--success) 13%, transparent); }
 .quiz[data-kit-as="quiz"][data-kit-answered] > :is([data-kit-picked], [data-right])::before { content: "\\2715"; content: "\\2715" / ""; margin-right: var(--space-2); color: var(--danger); font-weight: 700; }
