@@ -641,12 +641,27 @@ explicitly updating. The project updater leaves custom roots and selections
 alone and keeps the original `2.0.0` memory bytes. Update an incomplete
 managed bundle before rerunning init: init cannot replace its manifest.
 
-`mono-agent install-skill --project --check|--update` reports version/hash drift
-and refreshes only unchanged managed copies with backups; a canonical owner-only
-non-symlink parent chain, per-project owner lock, and compare-and-swap activation
-prevent outside or concurrent operator edits from being overwritten, and a
-partial activation restores only files that still equal the managed bytes it
-wrote. Bundle version `2.0.0` retires `mono-agent-configure`: runtime loading
+A bundled skill can include flat `references/<lowercase-slug>.md` files
+alongside `SKILL.md`. Init writes all of them. Only `SKILL.md` is disclosed;
+`Read` needs separate file access for references. The default workspace
+contains `./skills`; setting `context.skillsRoot` does not grant sandbox access.
+
+Project `--check` and `validate` name affected files. `--check --json` reports
+one status per skill with the `SKILL.md` path. Unchanged files stay current
+across bundle versions. Explicit `--update` migrates a single-file v1 ledger
+to v2 even when nothing else changes. Keep the v1 backup for recovery; do not
+use older binaries for v2 maintenance. Invalid or newer ledgers stop `init`,
+project `--check` and `--update`. Validation reports a managed-skill inspection
+failure as `waiting`, so it does not prevent startup or settings recovery.
+
+The updater adds missing files and replaces or drops only recorded, unchanged
+copies. It backs up the ledger and affected files under
+`skills/.mono-agent-backups/<change>/`, leaving unrelated files alone. A
+canonical owner-checked non-symlink parent chain, per-project lock and
+compare-and-swap protect publication. The ledger is published last; rollback
+on handled failure preserves concurrent edits.
+
+Bundle version `2.0.0` retires `mono-agent-configure`: runtime loading
 ignores that exact selected name and validation reports it as non-fatal waiting,
 while any other missing selected skill remains an error. Project check reports
 four retirement states. Project update removes a retired manifest entry and

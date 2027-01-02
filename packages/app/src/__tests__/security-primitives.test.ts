@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   link,
   lstat,
@@ -63,8 +64,10 @@ async function agentRoot(): Promise<string> {
 
 async function makeManagedSkillsStale(path: string): Promise<void> {
   const manifestPath = join(path, PROJECT_SKILL_MANIFEST_PATH);
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { version: string };
-  manifest.version = "0.0.0";
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const stale = "# Earlier managed instructions\n";
+  await writeFile(join(path, "skills", "mono-agent-memory", "SKILL.md"), stale);
+  manifest.skills["mono-agent-memory"].files["SKILL.md"] = createHash("sha256").update(stale).digest("hex");
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 

@@ -3,7 +3,7 @@ import process from "node:process";
 import type { ParsedCliArgs } from "../cli-args.js";
 import { installComposerCompanion } from "../../setup/docs-mcp-pairing.js";
 import { appPackageVersion } from "../../host/package-version.js";
-import { checkManagedProjectSkills, updateManagedProjectSkills } from "../../skills/project-skills.js";
+import { checkManagedProjectSkills, projectSkillDriftDetails, updateManagedProjectSkills } from "../../skills/project-skills.js";
 import * as ui from "../ui.js";
 
 export async function runInstallSkill(args: ParsedCliArgs): Promise<number> {
@@ -21,7 +21,10 @@ export async function runInstallSkill(args: ParsedCliArgs): Promise<number> {
           process.stdout.write(`${ui.badge("ok")}backup    ${result.backupDir}\n`);
         }
         if (result.updated.length === 0 && result.removed.length === 0) {
-          process.stdout.write(`${ui.badge("ok")}project skills are current\n`);
+          const message = result.backupDir === undefined
+            ? "project skills are current"
+            : `updated project skill ledger  ${result.manifestPath}`;
+          process.stdout.write(`${ui.badge("ok")}${message}\n`);
         }
         process.stdout.write(`${ui.badge("ok")}docs MCP pairing skipped in project mode\n`);
         return 0;
@@ -42,6 +45,7 @@ export async function runInstallSkill(args: ParsedCliArgs): Promise<number> {
             ? ui.badge("waiting")
             : ui.badge("error");
         process.stdout.write(`${badge}${status.name}: ${status.status} (${status.path})\n`);
+        for (const detail of projectSkillDriftDetails(status)) process.stdout.write(`  ${detail}\n`);
       }
       if (!result.ok && args.check !== true) {
         process.stderr.write(ui.errorLine(
