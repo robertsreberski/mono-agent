@@ -1,6 +1,6 @@
 /// <reference types="@vitest/browser/providers/playwright" />
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Frame, Page, Route } from "playwright";
 import type { BrowserCommand } from "vitest/node";
@@ -441,3 +441,62 @@ export const visualSound: BrowserCommand<[id: string, nth?: number]> = async (co
       out: (document.getElementById("out") || {}).textContent || "",
     };
   })()`) as VisualSoundReport;
+
+/**
+ * Errors inside visual frames: uncaught ones and `console.error`, recorded
+ * from before any of the page's scripts run, in `window.__monoErrors`.
+ * Installed once per page, for every visual frame.
+ */
+const errorsRecorded = new WeakSet<object>();
+const ERROR_RECORD = `(() => {
+  if (!/\\/(?:reply-attachments|uploads)\\/[^/]+\\/visual$/.test(location.pathname) && location.protocol !== "about:") return;
+  const errors = [];
+  Object.defineProperty(window, "__monoErrors", { value: errors });
+  addEventListener("error", (event) => errors.push(String(event.message)));
+  const original = console.error;
+  console.error = (...args) => { errors.push(args.map(String).join(" ")); original.apply(console, args); };
+})();`;
+
+export const recordVisualErrors: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  if (errorsRecorded.has(context.page)) return;
+  errorsRecorded.add(context.page);
+  await context.page.addInitScript(ERROR_RECORD);
+};
+
+/** Run an expression inside one visual frame, or the first page nested in it, and return its (JSON) value. */
+export const evaluateInReplyVisual: BrowserCommand<[id: string, expression: string, nested?: boolean]> = async (context, id, expression, nested = false) => {
+  const frame = visualFrame(context, id);
+  const target = nested ? frame.childFrames()[0] : frame;
+  if (target === undefined) throw new Error(`No nested page in ${id}`);
+  return await target.evaluate(expression);
+};
+
+/**
+ * A real click on an element of one visual, found by its role and exact name.
+ * `force` clicks one marked `aria-disabled`, which Playwright otherwise waits on.
+ */
+export const clickInReplyVisual: BrowserCommand<[id: string, role: string, name: string, force?: boolean]> = async (context, id, role, name, force = false) => {
+  await visualFrame(context, id).getByRole(role as Parameters<Frame["getByRole"]>[0], { name, exact: true }).click({ force });
+};
+
+/** Focus an element of one visual, found by its role and exact name, and press a key there. */
+export const pressInReplyVisual: BrowserCommand<[id: string, role: string, name: string, key: string, nth?: number]> = async (context, id, role, name, key, nth = 0) => {
+  await visualFrame(context, id, nth).getByRole(role as Parameters<Frame["getByRole"]>[0], { name, exact: true }).press(key);
+};
+
+/** Press a key wherever focus is now. */
+export const pressKey: BrowserCommand<[key: string]> = async (context, key) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.page.keyboard.press(key);
+};
+
+/** A runner tall enough that a whole visual fits the test frame at one CSS px per pixel. */
+export const prepareVisualKitScreenshots: BrowserCommand<[height: number]> = async (context, height) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.page.setViewportSize({ width: 1440, height });
+};
+
+/** The source that holds the `mono-agent-visuals` guide, whose HTML examples the suite draws. */
+export const visualsGuideSource: BrowserCommand<[]> = async () =>
+  await readFile(new URL("../../../app/src/skills/project-skills.ts", import.meta.url), "utf8");

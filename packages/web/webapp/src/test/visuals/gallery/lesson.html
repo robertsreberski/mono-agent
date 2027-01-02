@@ -1,0 +1,71 @@
+<article class="doc">
+  <p class="kicker">Lesson, about 5 minutes</p>
+  <h1>A cache only helps when the same question comes back</h1>
+  <p class="lead">By the end you can tell whether a step belongs before or after a cache, and why putting it in the wrong place made search slow.</p>
+
+  <section>
+    <h2>Start with one query: "red running shoes"</h2>
+    <p>At 9:00 someone searches for <code>red running shoes</code>. The service looks it up in the index and ranks the matches, which takes about 380 ms, then keeps the answer. At 9:02 someone else asks the same thing, and the kept answer comes back in 30 ms.</p>
+  </section>
+
+  <section>
+    <h2>Four words carry the whole idea</h2>
+    <dl class="kv">
+      <dt>Key</dt><dd>What the cache looks answers up by, here the query text.</dd>
+      <dt>Hit</dt><dd>The key is already stored, so the answer comes back at once.</dd>
+      <dt>Miss</dt><dd>The key is new, so the full work runs and the answer is stored.</dd>
+      <dt>Hit rate</dt><dd>The share of requests that are hits. It decides how much the cache saves.</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Anything that changes the key before the lookup turns hits into misses</h2>
+    <div class="tabs">
+      <section data-tab="Step after the cache">
+        <ol class="flow">
+          <li><b>Query</b><small>key: the text</small></li>
+          <li class="hot"><b>Cache</b><small>same text, same key</small></li>
+          <li><b>Rank</b><small>misses only</small></li>
+        </ol>
+        <p>Two people typing the same words share one key, so the second one is a hit.</p>
+      </section>
+      <section data-tab="Step before the cache">
+        <ol class="flow">
+          <li><b>Query</b></li>
+          <li class="hot"><b>Rank</b><small>order changes per query</small></li>
+          <li><b>Cache</b><small>key: text and order</small></li>
+        </ol>
+        <p>If ranking adds anything personal or time-based to the key, the same words no longer give the same key, and almost everything is a miss.</p>
+      </section>
+    </div>
+  </section>
+
+  <section>
+    <h2>Worked example: what a hit rate is worth</h2>
+    <ol class="steps">
+      <li><b>Write down the two costs</b><p>A hit costs 30 ms. A miss costs 380 ms.</p></li>
+      <li><b>Weight them by the hit rate</b><p>At 70% hits: 0.7 × 30 + 0.3 × 380 = 135 ms on average.</p></li>
+      <li class="hot"><b>Do it again for the new hit rate</b><p>At 12% hits: 0.12 × 30 + 0.88 × 380 = 338 ms. Same service, same code, 2.5 times slower.</p></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Check yourself</h2>
+    <div class="quiz">
+      <p>A new step adds the user's country to every query before the cache. What happens to the hit rate?</p>
+      <button>It goes up, because keys are more precise</button>
+      <button data-right>It goes down, because one query now has many keys</button>
+      <button>It stays the same, because the text is the same</button>
+      <p class="why">One query from 40 countries now makes 40 different keys, and each of them has to miss once before it can hit.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Recap</h2>
+    <ul>
+      <li>A cache saves work only for keys it has seen before.</li>
+      <li>Put steps that change the key after the lookup, or make them part of what is cached.</li>
+      <li>Estimate the effect with the hit rate before you move a step.</li>
+    </ul>
+  </section>
+</article>

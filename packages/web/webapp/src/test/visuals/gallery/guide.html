@@ -1,0 +1,61 @@
+<article class="doc">
+  <p class="kicker">Try it</p>
+  <h1>Search meets its 200 ms target once about half of all queries hit the cache</h1>
+  <p class="lead">Move the hit rate and watch the average request time. Today's 12% is where 0.44 sits.</p>
+
+  <section>
+    <label for="rate">Cache hit rate <output id="rate-out" for="rate">12%</output></label>
+    <input id="rate" type="range" min="0" max="100" step="1" value="12">
+    <div class="parts" id="share" role="img" aria-label="12% of queries are hits, 88% are misses">
+      <i class="accent" id="hits" style="--v:12"></i>
+      <i class="dim" id="misses" style="--v:88">Misses 88%</i>
+    </div>
+    <ul class="bars" id="times" style="--max:400" aria-live="polite">
+      <li id="now" class="bad" style="--v:338"><span>Average now</span><b>338 ms</b></li>
+      <li class="dim" style="--v:200"><span>Target</span><b>200 ms</b></li>
+    </ul>
+    <p class="callout" id="hint"><b>Try this</b>Drag to 71%, the hit rate 0.43 had, and see the average fall under the target.</p>
+    <button type="button" id="reset">Reset to 12%</button>
+  </section>
+
+  <section>
+    <h2>Now change what a miss costs</h2>
+    <div class="seg" role="group" aria-label="Ranking step on a miss">
+      <button type="button" aria-pressed="true" data-miss="380">Rank v2, 380 ms</button>
+      <button type="button" aria-pressed="false" data-miss="210">Rank v1, 210 ms</button>
+    </div>
+    <p>With the faster Rank v1, even a low hit rate stays near the target, which is why 0.43 never needed the cache to work hard.</p>
+  </section>
+
+  <section>
+    <h2>How the estimate works</h2>
+    <p>Average = hit rate × 30 ms + (1 − hit rate) × miss cost. It ignores queueing, so treat it as a lower bound.</p>
+  </section>
+  <p class="callout good"><b>Takeaway</b>Keep the cache in front of ranking. Any change that pushes the hit rate below about 50% breaks the target.</p>
+</article>
+<script>
+  const rate = document.getElementById("rate"), out = document.getElementById("rate-out");
+  const hits = document.getElementById("hits"), misses = document.getElementById("misses"), share = document.getElementById("share");
+  const now = document.getElementById("now"), seg = document.querySelectorAll("[data-miss]");
+  let miss = 380;
+  function draw() {
+    const h = rate.value / 100, avg = Math.round(h * 30 + (1 - h) * miss);
+    out.textContent = rate.value + "%";
+    hits.style.setProperty("--v", rate.value);
+    hits.textContent = rate.value >= 20 ? "Hits " + rate.value + "%" : "";
+    misses.style.setProperty("--v", 100 - rate.value);
+    misses.textContent = rate.value <= 80 ? "Misses " + (100 - rate.value) + "%" : "";
+    share.setAttribute("aria-label", rate.value + "% of queries are hits, " + (100 - rate.value) + "% are misses");
+    now.style.setProperty("--v", avg);
+    now.className = avg > 200 ? "bad" : "good";
+    now.querySelector("b").textContent = avg + " ms";
+  }
+  rate.addEventListener("input", draw);
+  document.getElementById("reset").addEventListener("click", () => { rate.value = 12; draw(); });
+  for (const button of seg) button.addEventListener("click", () => {
+    miss = Number(button.dataset.miss);
+    for (const other of seg) other.setAttribute("aria-pressed", String(other === button));
+    draw();
+  });
+  draw();
+</script>

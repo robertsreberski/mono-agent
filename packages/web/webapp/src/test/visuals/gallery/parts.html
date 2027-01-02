@@ -1,0 +1,153 @@
+<article class="doc">
+  <p class="kicker">Kit parts sheet</p>
+  <h1>Every part of the visual kit, with the search-latency story</h1>
+  <p class="lead">One line under the title says the takeaway. Everything below shows a part of the kit once, in the order the guide lists them.</p>
+
+  <section>
+    <h2>Text parts carry the argument</h2>
+    <p>Body text in a <code>.doc</code> is 16px with a readable measure. Press <kbd>Tab</kbd> to reach controls. Markers such as <span class="mark">1</span> point from the text to the figure.</p>
+    <p class="pull"><b>2.1×</b> slower searches after release 0.44, at the 95th percentile</p>
+    <blockquote>“The cache still works. It just never sees the same key twice.”</blockquote>
+    <div class="callout"><b>Takeaway</b>Cache ranked results instead of reverting the ranking.</div>
+    <div class="callout warn"><b>Caveat</b>The load test replays one week of traffic.</div>
+    <div class="callout bad"><b>Risk</b>A stale cache serves the old order for up to ten minutes.</div>
+    <div class="callout good"><b>Tip</b>Key the cache by ranking version so a new version starts clean.</div>
+    <pre><code>cache.key = [query, rankingVersion].join(":")</code></pre>
+    <ol><li>Plain ordered list</li><li>Second item</li></ol>
+    <hr>
+    <p class="source">Source: fictional load test, 7 days of traffic.</p>
+  </section>
+
+  <section>
+    <h2>Figures sit beside their explanation</h2>
+    <div class="split">
+      <p>The marker <span class="mark">1</span> is the release. Latency stays flat until then, and <span class="mark">2</span> is where the fix lands in the load test.</p>
+      <figure class="chart" style="--h:150px">
+        <figcaption>p95, ms</figcaption>
+        <ol class="y"><li>600</li><li>300</li><li>0</li></ol>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="p95 near 215 ms until 0.44, 462 ms in 0.44, 241 ms with the fix">
+          <polyline points="0,66 20,65 40,64 60,62 80,23 100,60"/>
+        </svg>
+        <span class="mark" style="--x:80;--y:23">1</span>
+        <span class="mark" style="--x:100;--y:60">2</span>
+        <ol class="x"><li>0.40</li><li>0.41</li><li>0.42</li><li>0.43</li><li>0.44</li><li>fix</li></ol>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Structure parts explain how things connect</h2>
+    <h4>.steps</h4>
+    <ol class="steps">
+      <li><b>Replay traffic</b><p>Seven days of queries against each build.</p></li>
+      <li class="hot"><b>Compare p95</b><p>Per endpoint, per build.</p></li>
+      <li><b>Pick the fix</b><p>The one that keeps both gains.</p></li>
+    </ol>
+    <h4>.flow</h4>
+    <ol class="flow">
+      <li><b>Query</b></li>
+      <li class="hot"><b>Rank v2</b><small>270 ms</small></li>
+      <li class="good"><b>Cache</b><small>tone: good</small></li>
+      <li><b>Results</b></li>
+    </ol>
+    <h4>.tree</h4>
+    <ul class="tree">
+      <li><b>search-service</b>
+        <ul>
+          <li>api<ul><li>/search</li><li>/suggest</li></ul></li>
+          <li class="hot">ranking <small>moved in 0.44</small></li>
+          <li>cache</li>
+        </ul>
+      </li>
+    </ul>
+    <h4>.layers</h4>
+    <ol class="layers">
+      <li><b>API</b> parses the query</li>
+      <li class="hot"><b>Ranking</b> orders the matches</li>
+      <li><b>Cache</b> keeps answers for ten minutes</li>
+      <li class="s1"><b>Index</b> finds the matches</li>
+    </ol>
+    <h4>.matrix</h4>
+    <div class="matrix" style="--x:'Effort';--y:'Impact'">
+      <div class="hot"><b>Cache ranked results</b>High impact, low effort</div>
+      <div><b>Faster ranking</b>High impact, high effort</div>
+      <div><b>Tune cache size</b>Low impact, low effort</div>
+      <div><b>New index</b>Low impact, high effort</div>
+    </div>
+    <h4>.compare and .check</h4>
+    <div class="compare">
+      <div><h3>Revert</h3><ul class="check"><li class="good">1 day</li><li class="bad">Loses the click gain</li></ul></div>
+      <div class="hot"><h3>Cache ranked results</h3><ul class="check"><li class="good">Keeps both gains</li><li class="warn">4 days</li></ul></div>
+    </div>
+    <h4>.kv</h4>
+    <dl class="kv"><dt>p95</dt><dd>The time 95% of requests finish within.</dd><dt>Hit rate</dt><dd>Share of requests the cache answers.</dd></dl>
+  </section>
+
+  <section>
+    <h2>Data parts show the numbers</h2>
+    <div class="grid" style="--min:96px">
+      <div class="stat"><small>p95</small><b>462 ms</b><span class="bad">▲ 103%</span></div>
+      <div class="stat"><small>Hit rate</small><b>12%</b><span class="bad">▼ from 71%</span></div>
+      <div class="card stat"><small>Card</small><b>0.4%</b><span class="good">errors, no change</span></div>
+    </div>
+    <p>Hit rate over the last seven releases <svg class="spark bad" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="Hit rate steady near 70%, then falling to 12% in 0.44"><polyline points="0,9 17,8 33,9 50,8 67,10 83,9 100,27"/></svg> <b>12%</b></p>
+    <ul class="bars" style="--max:500" aria-label="p95 by endpoint, ms">
+      <li style="--v:462"><span>/search</span><b>462 ms</b></li>
+      <li class="dim" style="--v:131"><span>/suggest</span><b>131 ms</b></li>
+    </ul>
+    <figure>
+      <figcaption>Share of request time, ms</figcaption>
+      <div class="parts" role="img" aria-label="Ranking 270, index 110, other 82 milliseconds">
+        <i class="s1" style="--v:270">Ranking 270</i><i class="s2" style="--v:110">Index 110</i><i class="s3" style="--v:82">Other</i>
+      </div>
+      <ul class="legend"><li class="s1">Ranking</li><li class="s2">Index</li><li class="s3">Other</li></ul>
+    </figure>
+    <p><span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span> 7 of 10 queries were cache hits in 0.43.</p>
+    <p><span class="tag accent">Pick</span> <span class="tag good">Yes</span> <span class="tag warn">Slow</span> <span class="tag bad">No</span></p>
+    <ol class="timeline">
+      <li><time>Mon</time><b>0.44 released</b><p>p95 starts to climb.</p></li>
+      <li class="hot"><time>Wed</time><b>Cause found</b><p>Ranking runs before the cache.</p></li>
+      <li><time>Thu</time><b>Fix in review</b></li>
+    </ol>
+    <div class="scroll-x">
+      <table>
+        <thead><tr><th>Build</th><th class="num">p95</th><th class="num">Hit rate</th></tr></thead>
+        <tbody>
+          <tr><td>0.43</td><td class="num">228 ms</td><td class="num">71%</td></tr>
+          <tr><td>0.44</td><td class="num">462 ms</td><td class="num">12%</td></tr>
+          <tr class="hot"><td>Fix</td><td class="num">241 ms</td><td class="num">68%</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Controls let the reader test the idea</h2>
+    <div class="seg" role="group" aria-label="Release"><button type="button" aria-pressed="true">0.44</button><button type="button" aria-pressed="false">0.43</button></div>
+    <label for="range">Hit rate <output for="range">12%</output></label>
+    <input id="range" type="range" min="0" max="100" value="12">
+    <select aria-label="Endpoint"><option>/search</option><option>/suggest</option></select>
+    <details><summary>How the numbers were measured</summary><p>Seven days of replayed traffic per build.</p></details>
+    <div class="tabs">
+      <section data-tab="p95"><p>462 ms at the 95th percentile.</p></section>
+      <section data-tab="Median"><p>180 ms at the median, up from 120 ms.</p></section>
+      <section data-tab="Errors"><p>0.4% of requests, no change.</p></section>
+    </div>
+    <div class="stepper">
+      <section><h3>Step 1: find the slow endpoint</h3><p>Only /search moved.</p></section>
+      <section><h3>Step 2: find the slow step</h3><p>Ranking takes 270 ms.</p></section>
+      <section><h3>Step 3: find why it runs so often</h3><p>It now runs before the cache.</p></section>
+    </div>
+    <div class="quiz">
+      <p>Which step should run first?</p>
+      <button>Ranking</button>
+      <button data-right>The cache lookup</button>
+      <p class="why">A cache hit skips ranking entirely.</p>
+    </div>
+  </section>
+</article>
+<div class="deck stepper">
+  <section class="title"><p class="kicker">Deck, one slide at a time</p><h2>Cache ranked results</h2></section>
+  <section><h2>Ranking now runs before the cache</h2><p>So every query pays 270 ms.</p></section>
+  <section class="big"><h2>Ship the fix in 0.45</h2></section>
+</div>

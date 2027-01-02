@@ -24,6 +24,8 @@ import { clearReplyImageBlobs } from "./reply-image-cache";
 import { ReplyAccessProvider } from "./reply-access";
 import "../styles.css";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
+// The visual kit's gallery and the guide's examples, in this file so they never run beside it.
+import "./reply-visual-kit.browser-cases";
 
 interface VisualTree {
   readonly hosts: number;
