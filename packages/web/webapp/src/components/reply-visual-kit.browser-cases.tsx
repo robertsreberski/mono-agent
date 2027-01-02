@@ -49,7 +49,6 @@ declare module "@vitest/browser/context" {
 const shotDirectory = import.meta.env.VITE_VISUAL_KIT_SHOTS as string | undefined;
 const webkit = server.browser === "webkit";
 
-
 /** The guide as installed, core and references: the template literals in `project-skills.ts`, unescaped. */
 function visualsGuide(source: string): string {
   const start = source.indexOf("const VISUALS_SKILL = `");
@@ -542,23 +541,6 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     }
   });
 
-  it("shows every count of units in proportion, whatever the width", async () => {
-    const id = idFor(73);
-    const html = `<div style="width:300px"><span class="units" style="--n:30;--on:24" role="img" aria-label="24 of 30"></span></div><span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>`;
-    await settled(id, await open(id, html));
-    const units = await inside<{ width: number; tile: string; fill: string }[]>(id, `[...document.querySelectorAll(".units")].map((unit) => {
-      const style = getComputedStyle(unit);
-      return { width: Math.round(unit.getBoundingClientRect().width), tile: style.maskSize || style.webkitMaskSize, fill: style.backgroundImage };
-    })`);
-    // Thirty dots fit 300px at 10px each, and the fill stops after the 24th: 80%.
-    // One tile per unit: a tenth, a thirtieth of the width, whatever that comes to.
-    expect(units.map((unit) => unit.width)).toEqual([300, 140]);
-    expect(units[0]!.tile).toMatch(/^(?:calc\()?(?:3\.333\d*%|10px)\)? 100%$/u);
-    expect(units[0]!.fill).toContain("80%");
-    expect(units[1]!.tile).toMatch(/^(?:calc\()?(?:10%|14px)\)? 100%$/u);
-    expect(units[1]!.fill).toContain("70%");
-  });
-
   it("reveals only the reasons it hid, never one the page hid", async () => {
     const id = idFor(77);
     const html = `<div class="quiz"><p>Pick</p><button data-right>Yes</button><button>No</button><p class="why" id="shown">Shown after.</p><p class="why" hidden id="draft">A draft.</p><p class="why" hidden="until-found" id="found">Found by search.</p></div>`;
@@ -638,12 +620,6 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     const plain = await open(off, TABS.replace(`class="tabs"`, `class="tabs" data-kit="off"`));
     await settled(off, plain);
     expect(plain.tabIndex).toBe(-1);
-  });
-
-  it("records a promise the page rejects and never handles as an error", async () => {
-    const id = idFor(83);
-    const state = await settled(id, await open(id, `<p>Plain</p><script>Promise.reject(new Error("Lost answer"));</script>`));
-    expect(state.errors).toEqual(["Unhandled rejection: Lost answer"]);
   });
 
   it("keeps the id it gave a quiz's question when the page moves the question", async () => {
@@ -756,6 +732,50 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
     expect(await inside(id, `[document.getElementById("own").getAttribute("data-kit-as"), document.querySelector(".stepper").getAttribute("data-kit-as")]`))
       .toEqual(["note", "stepper"]);
   });
+});
+
+describe("a long page", { timeout: 30_000 }, () => {
+  it("sets a section, and whatever follows one, apart from the group before, and keeps a quiz to the text's measure", async () => {
+    await page.viewport(1440, 1000);
+    const id = idFor(97);
+    const html = `<article class="doc"><h1>Title</h1><p id="lead" class="lead">Lead.</p>
+      <section id="one"><h2>One</h2><p id="text">${"Readable words in a row. ".repeat(12)}</p><p id="more">More.</p></section>
+      <section id="two"><h2>Two</h2><div class="quiz"><p>Pick</p><button data-right>Yes</button><button>No</button></div></section>
+      <p id="source" class="source">Source.</p></article>`;
+    await settled(id, await open(id, html));
+    const gaps = await inside<Record<string, number>>(id, `(() => {
+      const box = (name) => document.querySelector(name).getBoundingClientRect();
+      const gap = (above, below) => Math.round(box(below).top - box(above).bottom);
+      return {
+        within: gap("#text", "#more"), section: gap("#lead", "#one"), next: gap("#one", "#two"), after: gap("#two", "#source"),
+        text: Math.round(box("#text").width), quiz: Math.round(box(".quiz").width), page: Math.round(box(".doc").width),
+      };
+    })()`);
+    // 12px inside a group; 36px before a section and before what follows the last one.
+    expect(gaps).toMatchObject({ within: 12, section: 36, next: 36, after: 36 });
+    // The choices are as wide as the lines of text above them, not the whole page.
+    expect(gaps.quiz).toBe(gaps.text);
+    expect(gaps.quiz).toBeLessThan(gaps.page);
+  });
+});
+
+describe("parts at awkward sizes", { timeout: 30_000 }, () => {
+  it("shows every count of units in proportion, whatever the width", async () => {
+    const id = idFor(73);
+    const html = `<div style="width:300px"><span class="units" style="--n:30;--on:24" role="img" aria-label="24 of 30"></span></div><span class="units" style="--n:10;--on:7" role="img" aria-label="7 of 10"></span>`;
+    await settled(id, await open(id, html));
+    const units = await inside<{ width: number; tile: string; fill: string }[]>(id, `[...document.querySelectorAll(".units")].map((unit) => {
+      const style = getComputedStyle(unit);
+      return { width: Math.round(unit.getBoundingClientRect().width), tile: style.maskSize || style.webkitMaskSize, fill: style.backgroundImage };
+    })`);
+    // Thirty dots fit 300px at 10px each, and the fill stops after the 24th: 80%.
+    // One tile per unit: a tenth, a thirtieth of the width, whatever that comes to.
+    expect(units.map((unit) => unit.width)).toEqual([300, 140]);
+    expect(units[0]!.tile).toMatch(/^(?:calc\()?(?:3\.333\d*%|10px)\)? 100%$/u);
+    expect(units[0]!.fill).toContain("80%");
+    expect(units[1]!.tile).toMatch(/^(?:calc\()?(?:10%|14px)\)? 100%$/u);
+    expect(units[1]!.fill).toContain("70%");
+  });
 
   it("keeps long first and last x labels inside a chart on a narrow screen", async () => {
     await page.viewport(320, 800);
@@ -781,28 +801,11 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
   });
 });
 
-describe("a long page", { timeout: 30_000 }, () => {
-  it("sets a section, and whatever follows one, apart from the group before, and keeps a quiz to the text's measure", async () => {
-    await page.viewport(1440, 1000);
-    const id = idFor(97);
-    const html = `<article class="doc"><h1>Title</h1><p id="lead" class="lead">Lead.</p>
-      <section id="one"><h2>One</h2><p id="text">${"Readable words in a row. ".repeat(12)}</p><p id="more">More.</p></section>
-      <section id="two"><h2>Two</h2><div class="quiz"><p>Pick</p><button data-right>Yes</button><button>No</button></div></section>
-      <p id="source" class="source">Source.</p></article>`;
-    await settled(id, await open(id, html));
-    const gaps = await inside<Record<string, number>>(id, `(() => {
-      const box = (name) => document.querySelector(name).getBoundingClientRect();
-      const gap = (above, below) => Math.round(box(below).top - box(above).bottom);
-      return {
-        within: gap("#text", "#more"), section: gap("#lead", "#one"), next: gap("#one", "#two"), after: gap("#two", "#source"),
-        text: Math.round(box("#text").width), quiz: Math.round(box(".quiz").width), page: Math.round(box(".doc").width),
-      };
-    })()`);
-    // 12px inside a group; 36px before a section and before what follows the last one.
-    expect(gaps).toMatchObject({ within: 12, section: 36, next: 36, after: 36 });
-    // The choices are as wide as the lines of text above them, not the whole page.
-    expect(gaps.quiz).toBe(gaps.text);
-    expect(gaps.quiz).toBeLessThan(gaps.page);
+describe("the error record these cases read", { timeout: 30_000 }, () => {
+  it("records a promise the page rejects and never handles as an error", async () => {
+    const id = idFor(83);
+    const state = await settled(id, await open(id, `<p>Plain</p><script>Promise.reject(new Error("Lost answer"));</script>`));
+    expect(state.errors).toEqual(["Unhandled rejection: Lost answer"]);
   });
 });
 
