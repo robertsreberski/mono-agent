@@ -13,13 +13,17 @@
   charts, emphasis with `.hot` and `.deck` slides, all following the theme in
   light and dark. `.tabs`, `.stepper` and `.quiz` work without any script
   from the agent, by pointer and keyboard; without script and in the PDF
-  export every panel, step and answer shows in order. Whole documents are
-  unchanged.
+  export every panel, step and answer shows in order; `data-kit="off"` opts a
+  widget out. Plain elements keep the browser's look outside `.doc`, and
+  whole documents are unchanged.
 - Rewrite the `mono-agent-visuals` guide (bundle `2.6.0`, only this guide
-  changes): a core for choosing the form, planning, page rules, the kit and
-  a check before sending, then one section each for data visuals,
-  infographics, slide decks, lessons and interactive guides. Web answers now
-  name those kinds of visual and ask for the guide before an `.html` page.
+  changes) as a core `SKILL.md` for choosing the form, planning, page rules,
+  the kit and a check before sending, plus five reference files read on
+  demand: `references/data-visual.md`, `infographic.md`, `deck.md`,
+  `lesson.md` and `interactive-guide.md`. Run
+  `mono-agent install-skill --project --update` to add them to an existing
+  agent. Web answers now name those kinds of visual and ask for the guide
+  before an `.html` page.
 - Stop "Conversation unavailable" from replacing a conversation in the web
   console while its messages load, earlier ones are added, or a scheduled
   conversation refreshes.

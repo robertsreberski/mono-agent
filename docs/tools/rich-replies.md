@@ -99,9 +99,11 @@ matrix, options side by side, pros and cons, key facts, part-of-a-whole bars,
 sparklines and slides (`.deck`). Tabs, a one-at-a-time stepper and a quiz
 question work without any script from the agent, by pointer and keyboard;
 without script, and in a PDF export, every panel and step shows in order. All
-of it follows the console's theme in light and dark. The guide shows how to
-build a data visual, an infographic, a slide deck, a lesson and an interactive
-guide from these parts.
+of it follows the console's theme in light and dark. Outside a `.doc` page,
+plain elements keep the browser's look, and `data-kit="off"` on a tab set,
+stepper or quiz leaves it to the page's own script. The guide's core covers
+every page; one reference file each shows how to build a data visual, an
+infographic, a slide deck, a lesson and an interactive guide from these parts.
 
 When the file is published, paths resolve relative to the HTML file that uses
 them, including inside nested pages. The publisher embeds local `src` on `img`,

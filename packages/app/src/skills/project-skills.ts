@@ -87,7 +87,7 @@ version: ${PROJECT_SKILL_VERSION}
 
 # Visuals in web replies
 
-Read this core first. It is enough for a data visual. For another kind of page, also read the one section below that the table in step 1 names.
+Read this core first. It is enough for a data visual and for a passable page of any kind. For a good page of another kind, also read the one reference file the table in step 1 names.
 
 ## 1. Choose the form
 
@@ -95,11 +95,13 @@ Pick the smallest form that shows the point: a sentence for one result, a table 
 
 | The reader wants to… | Make | Order of the page | Read |
 |---|---|---|---|
-| see a result | Data visual | headline figures → one chart → note | Data visual |
-| take in a finding at a glance | Infographic | finding → context → annotated evidence → what it means → source | Infographic |
-| follow an argument or a decision | Deck | answer → why it matters → one claim with its evidence per slide → recommendation | Deck |
-| learn a topic | Lesson | goal → a concrete case → terms → the model → worked example → check → recap | Lesson |
-| try it or do it | Interactive guide | question → a meaningful default → one guided change → free exploration → takeaway | Interactive guide |
+| see a result | Data visual | headline figures → one chart → note | \`references/data-visual.md\` |
+| take in a finding at a glance | Infographic | finding → context → annotated evidence → what it means → source | \`references/infographic.md\` |
+| follow an argument or a decision | Deck | answer → why it matters → one claim with its evidence per slide → recommendation | \`references/deck.md\` |
+| learn a topic | Lesson | goal → a concrete case → terms → the model → worked example → check → recap | \`references/lesson.md\` |
+| try it or do it | Interactive guide | question → a meaningful default → one guided change → free exploration → takeaway | \`references/interactive-guide.md\` |
+
+Each reference is a file inside this skill's folder, whose path you were given when the skill was loaded; in the standard layout it is \`skills/mono-agent-visuals/references/<name>.md\` in the agent folder. Read it with your ordinary file-reading tool before writing that kind of page. If it cannot be read, carry on with this core alone.
 
 Then pick each part by what it must show: comparison → sorted \`.bars\`; change over time → \`.chart\`; dated events → \`.timeline\`; part of a whole → \`.parts\`; process → \`.flow\` (Mermaid if it branches); procedure → \`.steps\`; hierarchy → \`.tree\`; layers of a system → \`.layers\`; two dimensions → \`.matrix\`; options → \`.compare\`; pros and cons → \`.check\`; terms → \`.kv\`; one number → \`.stat\` or \`.pull\`.
 
@@ -230,11 +232,13 @@ Tones: \`.good\`, \`.warn\`, \`.bad\`, \`.accent\`, \`.s1\`–\`.s6\` and \`.dim
 - Bars, lines and parts carry their own labels.
 - At 320px nothing scrolls sideways; dark mode reads as well as light.
 - The first state is the answer, and every control has a visible effect.
+`;
 
-<!-- reference: references/data-visual.md -->
-## Data visual
+// One file per kind of visual, read on demand; each stands alone with the core.
+const VISUALS_REFERENCES = {
+  "references/data-visual.md": `# Data visual
 
-For a result the reader wants to see: a few headline figures, one chart, a note. Everything in the core applies; the two data examples above are the starting point.
+For a result the reader wants to see: a few headline figures, one chart, a note. Everything in the core (\`SKILL.md\`) applies; its two data examples are the starting point.
 
 **Page order:** headline figures → one chart → a note on what the numbers mean, the period and the source.
 
@@ -282,11 +286,10 @@ Every part of the example is a kit class; it has no CSS of its own.
   draw(0);
 </script>
 \`\`\`
+`,
+  "references/infographic.md": `# Infographic
 
-<!-- reference: references/infographic.md -->
-## Infographic
-
-For one finding the reader should take in at a glance and be able to pass on. It is a single page that reads top to bottom, with the finding stated before any evidence. Start from the core's rules and kit.
+For one finding the reader should take in at a glance and be able to pass on. It is a single page that reads top to bottom, with the finding stated before any evidence. Start from the rules and kit in the core (\`SKILL.md\`).
 
 **Page order:** finding (title and \`.lead\`) → context (two or three \`.stat\` figures) → annotated evidence, one \`section\` per claim → what it means (\`.callout\`) → \`.source\`.
 
@@ -334,11 +337,10 @@ Every part of the example is a kit class; it has no CSS of its own.
   <p class="source">Source: load test replaying 7 days of traffic against 0.43, 0.44 and the fix.</p>
 </article>
 \`\`\`
+`,
+  "references/deck.md": `# Deck
 
-<!-- reference: references/deck.md -->
-## Deck
-
-For an argument or a decision the reader follows one step at a time: a short presentation inside the answer. Each slide is a \`section\` of \`<div class="deck">\`; the kit frames and numbers them, about 16:10 on a wide frame and as tall as their content on a phone. Start from the core's rules and kit.
+For an argument or a decision the reader follows one step at a time: a short presentation inside the answer. Each slide is a \`section\` of \`<div class="deck">\`; the kit frames and numbers them. The opening \`section.title\` and a one-statement \`section.big\` are about 16:10 on a wide frame; the other slides are as tall as their content. Start from the rules and kit in the core (\`SKILL.md\`).
 
 **Page order:** the answer (opening \`section.title\`) → why it matters → one claim with its evidence per slide → the recommendation (\`section.big\` or a last slide with the next steps).
 
@@ -380,11 +382,10 @@ Every part of the example is a kit class; it has no CSS of its own.
   </section>
 </div>
 \`\`\`
+`,
+  "references/lesson.md": `# Lesson
 
-<!-- reference: references/lesson.md -->
-## Lesson
-
-For a topic the reader wants to understand well enough to use. A lesson moves from a concrete case to the general idea, lets the reader try it, and checks recall once. Start from the core's rules and kit.
+For a topic the reader wants to understand well enough to use. A lesson moves from a concrete case to the general idea, lets the reader try it, and checks recall once. Start from the rules and kit in the core (\`SKILL.md\`).
 
 **Page order:** goal (title and \`.lead\`: what the reader will be able to do) → a concrete case → the few terms it needs (\`.kv\`) → the model (\`.flow\`, \`.layers\`, \`.tree\` or \`.tabs\` comparing two cases) → a worked example (\`.steps\`) → a check (\`.quiz\`) → recap.
 
@@ -437,11 +438,10 @@ Every part of the example is a kit class; it has no CSS of its own.
   </section>
 </article>
 \`\`\`
+`,
+  "references/interactive-guide.md": `# Interactive guide
 
-<!-- reference: references/interactive-guide.md -->
-## Interactive guide
-
-For an idea the reader understands best by trying it, or a task they do in steps. The page opens on a meaningful answer, then invites one change and lets the reader see its effect. Start from the core's rules and kit.
+For an idea the reader understands best by trying it, or a task they do in steps. The page opens on a meaningful answer, then invites one change and lets the reader see its effect. Start from the rules and kit in the core (\`SKILL.md\`).
 
 **Page order:** the question, answered in the title → a meaningful default (today's value, not zero) → one guided change ("Drag to 71%…") → free exploration → the takeaway.
 
@@ -529,12 +529,14 @@ Every part of the example is a kit class; it has no CSS of its own.
   </section>
 </div>
 \`\`\`
-`;
+`,
+} as const;
+// End of the visuals guide.
 
 export const BUNDLED_PROJECT_SKILLS: ProjectSkillBundle = {
   "mono-agent-memory": { "SKILL.md": MEMORY_SKILL },
   "mono-agent-browser": { "SKILL.md": BROWSER_SKILL },
-  "mono-agent-visuals": { "SKILL.md": VISUALS_SKILL },
+  "mono-agent-visuals": { "SKILL.md": VISUALS_SKILL, ...VISUALS_REFERENCES },
 };
 
 export function isRetiredProjectSkillName(name: string): boolean {

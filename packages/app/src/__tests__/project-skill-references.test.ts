@@ -14,6 +14,8 @@ const bundle = (files: Record<string, string>, body = core) => ({
   ...skills.BUNDLED_PROJECT_SKILLS,
   [name]: { "SKILL.md": body, ...files },
 });
+// The shipped visuals guide carries references of its own; these cases start from its core alone.
+const plain = { bundle: bundle({}) };
 const original = { bundle: bundle({ "references/drop.md": "prior drop", "references/change.md": "prior change" }) };
 const next = { bundle: bundle({ "references/change.md": "new version", "references/add.md": "added" }) };
 
@@ -82,7 +84,7 @@ describe("managed skill file inventory", () => {
   });
 
   it("routes a v1 install missing references to explicit update before any init writes", async () => {
-    const generated = skills.managedProjectSkillFiles();
+    const generated = skills.managedProjectSkillFiles(plain);
     const old = JSON.parse(generated.at(-1)!.contents);
     old.schema = "mono-agent.managed-project-skills.v1";
     for (const file of generated.slice(0, -1)) {
@@ -216,7 +218,7 @@ describe("rollback of created skill directories", () => {
   });
 
   it.each(["empty", "operator file", "replacement"])("guards the first reference directory on failure: %s", async kind => {
-    await initMonoAgentFolder({ dir });
+    await install(plain);
     const notes = join(refs, "operator.md");
     await expect(skills.updateManagedProjectSkills(dir, {
       ...next,
@@ -234,7 +236,7 @@ describe("rollback of created skill directories", () => {
     if (kind === "empty") await missing(refs);
     else if (kind === "operator file") expect(await readFile(notes, "utf8")).toBe("keep");
     else expect(await readdir(refs)).toEqual([]);
-    expect((await skills.checkManagedProjectSkills(dir)).ok).toBe(true);
+    expect((await skills.checkManagedProjectSkills(dir, plain)).ok).toBe(true);
   });
 });
 
@@ -301,10 +303,10 @@ describe("managed skill file transaction", () => {
   it("cleans absent dropped references in the ledger only and leaves empty directories", async () => {
     await rm(change);
     await rm(drop);
-    expect((await skills.checkManagedProjectSkills(dir)).statuses.at(-1)?.status).toBe("stale");
+    expect((await skills.checkManagedProjectSkills(dir, plain)).statuses.at(-1)?.status).toBe("stale");
     await expect(initMonoAgentFolder({ dir })).rejects.toThrow(/--update/u);
     const beforeRetire = vi.fn();
-    const result = await skills.updateManagedProjectSkills(dir, { beforeRetire });
+    const result = await skills.updateManagedProjectSkills(dir, { ...plain, beforeRetire });
     expect(result).toMatchObject({ updated: [], removed: [], ok: true });
     expect(beforeRetire).not.toHaveBeenCalled();
     expect(await readdir(refs)).toEqual([]);

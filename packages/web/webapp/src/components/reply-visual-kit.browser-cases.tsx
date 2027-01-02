@@ -50,11 +50,12 @@ const shotDirectory = import.meta.env.VITE_VISUAL_KIT_SHOTS as string | undefine
 const webkit = server.browser === "webkit";
 
 
-/** The guide as installed: the template literal in `project-skills.ts`, unescaped. */
+/** The guide as installed, core and references: the template literals in `project-skills.ts`, unescaped. */
 function visualsGuide(source: string): string {
-  const start = source.indexOf("const VISUALS_SKILL = `") + "const VISUALS_SKILL = `".length;
-  const end = source.indexOf("\n`;", start);
-  return source.slice(start, end + 1).replace(/\\([\\`$])/gu, "$1");
+  const start = source.indexOf("const VISUALS_SKILL = `");
+  const end = source.indexOf("// End of the visuals guide.", start);
+  if (start < 0 || end < 0) throw new Error("The visuals guide moved in project-skills.ts");
+  return source.slice(start, end).replace(/\\([\\`$])/gu, "$1");
 }
 
 const GUIDE = visualsGuide(await commands.visualsGuideSource());
@@ -182,7 +183,8 @@ afterEach(async () => {
 
 describe("the guide's examples", { timeout: 30_000 }, () => {
   it("has an HTML example for every use case, each short enough to copy", () => {
-    expect(EXAMPLES.length).toBeGreaterThanOrEqual(2);
+    // Two in the core and at least one in each of the five references.
+    expect(EXAMPLES.length).toBeGreaterThanOrEqual(9);
     for (const [name, html] of EXAMPLES) expect([name, html.split("\n").length <= 60]).toEqual([name, true]);
   });
 });

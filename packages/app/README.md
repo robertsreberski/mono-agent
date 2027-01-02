@@ -630,8 +630,9 @@ Every scaffold selects the versioned `mono-agent-memory` skill from `./skills`
 with index disclosure. The selected memory body is inlined. The bundle installs
 `mono-agent-browser` and `mono-agent-visuals` **unselected** for on-demand loading
 with `ReadSkill`. The visuals skill holds the design system and kit for HTML
-and other rich replies: a core for every page, then one section each for data
-visuals, infographics, slide decks, lessons and interactive guides. Choosing a browser does not inline a workflow; reading about it does
+and other rich replies: a core `SKILL.md` for every page and five reference
+files (`references/*.md`) for data visuals, infographics, slide decks, lessons
+and interactive guides. Choosing a browser does not inline a workflow; reading about it does
 not confer browser access. A retired selector forces full
 disclosure for the harness and console picker until removed. Full disclosure
 or denied `ReadSkill` leaves unselected instructions unavailable.
