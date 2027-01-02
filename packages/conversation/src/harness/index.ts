@@ -64,6 +64,8 @@ import {
   continuationCapabilitiesRequiringOriginContext,
   finalizeContinuationOriginContexts,
 } from "./mcp-context.js";
+import { previousMemoryExchange } from "./memory-recall-input.js";
+import type { PreviousMemoryExchange } from "../sessions/warm-store.js";
 import { buildSuccessfulTurn, persistSuccessfulMemory } from "./memory-persistence.js";
 import {
   createDefaultRunId,
@@ -1488,6 +1490,8 @@ export class ConversationHarnessImpl implements ConversationHarness {
         originalUserMessage: request.userMessage,
         isolated,
         ...(exclusiveCapturedHistory === undefined ? {} : { historyOverride: exclusiveCapturedHistory }),
+        ...(confirmedWarmSession && sessionRecord?.previousMemoryExchange !== undefined
+          ? { previousMemoryExchange: sessionRecord.previousMemoryExchange } : {}),
       }, emit);
       if (coldReason !== undefined && preparedNativeTurn !== undefined) {
         const handoff = preparedNativeTurn !== undefined && coldReason === "model_change";
@@ -1965,6 +1969,8 @@ export class ConversationHarnessImpl implements ConversationHarness {
           providerHistoryOwnershipTransferred ? undefined : committedHistoryVersion,
           requestedModelKey,
           epochRecovery,
+          this.options.memoryRecallFilter === true && completedTurn !== undefined
+            ? previousMemoryExchange(completedTurn.messages) : undefined,
         );
       }
 
@@ -2455,6 +2461,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
     historyVersion?: string,
     modelKey?: string,
     recovery?: RuntimeSessionRecord["recovery"],
+    previousExchange?: PreviousMemoryExchange,
   ): void {
     if (!this.sessionsEnabled()) {
       return;
@@ -2462,7 +2469,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
     if (typeof providerSessionId !== "string" || providerSessionId.trim().length === 0) {
       return;
     }
-    this.sessionStore?.save(conversationId, providerSessionId, owner, providerSessionRevision, historyVersion, modelKey, recovery);
+    this.sessionStore?.save(conversationId, providerSessionId, owner, providerSessionRevision, historyVersion, modelKey, recovery, previousExchange);
     const snapshot = this.sessionStoreSnapshot();
     const saved = snapshot.find((entry) => entry.conversationId === conversationId && entry.providerSessionId === providerSessionId);
     if (saved !== undefined) {

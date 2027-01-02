@@ -1227,6 +1227,12 @@ remain authoritative. Isolated tool recovery uses an exact run filter with
 
 ### Memory evidence routing and chronological browsing
 
+BuJo's optional `memory.recall.filter` sends bounded automatic recall candidates
+and the available previous exchange to a configured model provider on eligible
+owner turns. It is off by default. It affects only possibly-relevant memory
+lines; a failure or deadline miss keeps the score-only result. See the
+[automatic recall filter](../../docs/memory/capture-and-recall.md#optional-model-filter-for-automatic-recall).
+
 The configured host keeps four evidence sources distinct: the active
 conversation for what was just said, `MemoryRecall` for a targeted durable fact
 or decision, `MemoryJournal` for a broad retrospective over explicit local

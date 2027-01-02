@@ -18,6 +18,7 @@ export function buildMemorySection(input: BuildMonoAgentConfigViewInput): Config
     };
   }
 
+  const filter = memory.recall?.filter;
   const fields: ConfigViewField[] = [
     toField({
       id: "memory.backend",
@@ -54,6 +55,12 @@ export function buildMemorySection(input: BuildMonoAgentConfigViewInput): Config
     ...([ ["intentExpiry", "Exclude dated/closed intention notes"], ["recency", "Deliberate transient recency"] ] as const).map(([key, label]) => toField({
       id: `memory.recall.${key}`, label, value: memory.recall?.[key] === true ? "on" : "off", jsonPresent: json.memory?.recall?.[key] !== undefined,
     })),
+    ...(filter === undefined ? [] : ([
+      ["model", "Recall filter model"], ["effort", "Recall filter effort"], ["timeoutMs", "Recall filter timeout (ms)"],
+    ] as const).map(([key, label]) => toField({
+      id: `memory.recall.filter.${key}`, label, value: String(filter[key]),
+      jsonPresent: json.memory?.recall?.filter?.[key] !== undefined,
+    }))),
     toField({ id: "memory.capture.intentLifecycle", label: "Capture supported intentions",
       value: memory.capture?.intentLifecycle === true ? "on" : "off", jsonPresent: json.memory?.capture?.intentLifecycle !== undefined }),
     ...(memory.capture?.cron === undefined ? [] : [toField({

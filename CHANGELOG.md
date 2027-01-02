@@ -33,6 +33,9 @@
   mode, and keep the screen on with `navigator.wakeLock`. A page that starts
   Web Audio in a tap gets a silent media element in Safari alongside it,
   paused again once none of its audio runs; other browsers are unchanged.
+- Let BuJo owners opt in to `memory.recall.filter` to select automatic recall
+  with a small model. Keep score-only recall on failure or deadline expiry;
+  leave explicit `MemoryRecall` unchanged.
 - Play an agent's audio file in the web console where the answer places it:
   a file row with Play, which on one press shows the time so far, a track to
   skip along and the length, with Download where every row has it. Nothing is

@@ -5,6 +5,7 @@ import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { normalizeOptionalString } from "@mono-agent/contracts";
 
 import {
+  EFFORT_LEVELS,
   MEMORY_BACKENDS,
   MEMORY_EMBEDDINGS_INSTRUCTIONS,
   MEMORY_EMBEDDINGS_PROVIDERS,
@@ -38,6 +39,7 @@ import {
   jsonOptionalInteger,
   jsonRecord,
   jsonString,
+  readObjectInteger,
 } from "./scalars.js";
 
 import { modelReferenceEcho, modelReferenceReason } from "./model-reference.js";
@@ -167,7 +169,7 @@ export function readMemoryConfig(value: unknown, cwd: string): MonoAgentConfig["
   const intentExpiry = jsonBoolean(recallJson?.intentExpiry, "memory.recall.intentExpiry", false);
   const recency = jsonBoolean(recallJson?.recency, "memory.recall.recency", false);
   const profileEnabled = jsonBoolean(profileJson?.enabled, "memory.profile.enabled", false);
-  if (recallJson !== undefined && Object.keys(recallJson).some((name) => !["intentExpiry", "recency"].includes(name))) {
+  if (recallJson !== undefined && Object.keys(recallJson).some((name) => !["intentExpiry", "recency", "filter"].includes(name))) {
     throw new MonoAgentConfigError("invalid_json", "memory_option_unknown", { path: "memory.recall" });
   }
   if (profileJson !== undefined && Object.keys(profileJson).some((name) => name !== "enabled")) {
@@ -179,6 +181,7 @@ export function readMemoryConfig(value: unknown, cwd: string): MonoAgentConfig["
   for (const [name, enabled] of [["intentExpiry", intentExpiry], ["recency", recency]] as const) {
     if (enabled && mode !== "bujo") throw new MonoAgentConfigError("invalid_json", "memory_option_requires_bujo", { path: `memory.recall.${name}` });
   }
+  const filter = readRecallFilter(recallJson?.filter, mode);
   // Capture requires the local BuJo tier and its chat LLM.
   if (writeMode === "capture" && mode !== "bujo") {
     throw new MonoAgentConfigError(
@@ -208,21 +211,8 @@ export function readMemoryConfig(value: unknown, cwd: string): MonoAgentConfig["
       throw new MonoAgentConfigError("invalid_json", "memory.capture.only must be a unique subset of fact, preference, lesson.",
         { path: "memory.capture.only" });
     }
-    const rawReconcileModel = captureJson.reconcileModel;
-    if (rawReconcileModel !== undefined) {
-      if (typeof rawReconcileModel !== "string" || rawReconcileModel.trim() !== rawReconcileModel || rawReconcileModel.length === 0) {
-        throw new MonoAgentConfigError("invalid_json", "memory.capture.reconcileModel must be a nonblank, trimmed agent-host model reference.",
-          { path: "memory.capture.reconcileModel" });
-      }
-      try {
-        parseMonoRuntimeModelReference(rawReconcileModel);
-      } catch (error) {
-        const reason = modelReferenceReason(error);
-        throw new MonoAgentConfigError("invalid_model_reference",
-          `memory.capture.reconcileModel \`${modelReferenceEcho(rawReconcileModel)}\` is not a valid runtime model reference: ${reason}`,
-          { path: "memory.capture.reconcileModel", reason });
-      }
-    }
+    const reconcileModel = captureJson.reconcileModel === undefined ? undefined
+      : readMemoryModelReference(captureJson.reconcileModel, "memory.capture.reconcileModel");
     if (captureJson.cron !== undefined && typeof captureJson.cron !== "boolean") {
       throw new MonoAgentConfigError("invalid_json", "memory.capture.cron must be a boolean.",
         { path: "memory.capture.cron" });
@@ -239,7 +229,7 @@ export function readMemoryConfig(value: unknown, cwd: string): MonoAgentConfig["
       ...(captureJson.webhook === undefined ? {} : { webhook: captureJson.webhook }),
       ...(rawFocus === undefined ? {} : { focus: rawFocus as string }),
       ...(rawOnly === undefined ? {} : { only: rawOnly as ("fact" | "preference" | "lesson")[] }),
-      ...(rawReconcileModel === undefined ? {} : { reconcileModel: rawReconcileModel as string }),
+      ...(reconcileModel === undefined ? {} : { reconcileModel }),
     };
   }
   if ((mode === "lite" || mode === "journal") && hasMemoryLlmJson(llmJson)) {
@@ -329,11 +319,51 @@ export function readMemoryConfig(value: unknown, cwd: string): MonoAgentConfig["
     ...(embeddings === undefined ? {} : { embeddings }),
     ...(llm === undefined ? {} : { llm }),
     recallTool: { enabled: recallToolEnabled },
-    ...(recallJson === undefined ? {} : { recall: { ...(recallJson.intentExpiry === undefined ? {} : { intentExpiry }), ...(recallJson.recency === undefined ? {} : { recency }) } }),
+    ...(recallJson === undefined ? {} : { recall: {
+      ...(recallJson.intentExpiry === undefined ? {} : { intentExpiry }),
+      ...(recallJson.recency === undefined ? {} : { recency }),
+      ...(filter === undefined ? {} : { filter }),
+    } }),
     ...(profileJson === undefined ? {} : { profile: { enabled: profileEnabled } }),
     rememberTool: { enabled: rememberToolEnabled },
     ...(consolidation === undefined ? {} : { consolidation }),
   };
+}
+
+function readRecallFilter(value: unknown, mode: MemoryMode) {
+  const path = "memory.recall.filter";
+  const filter = jsonRecord(value, path);
+  if (filter === undefined) return undefined;
+  if (mode !== "bujo") {
+    throw new MonoAgentConfigError("invalid_json", "memory_option_requires_bujo", { path });
+  }
+  if (Object.keys(filter).some((key) => key !== "model" && key !== "effort" && key !== "timeoutMs")) {
+    throw new MonoAgentConfigError("invalid_json", "memory_option_unknown", { path });
+  }
+  const effort = filter.effort === undefined ? "none" : EFFORT_LEVELS.find((level) => level === filter.effort);
+  if (effort === undefined) {
+    throw new MonoAgentConfigError("invalid_json", `${path}.effort must be one of: ${EFFORT_LEVELS.join(", ")}.`, { path: `${path}.effort` });
+  }
+  return {
+    model: readMemoryModelReference(filter.model, `${path}.model`),
+    effort,
+    timeoutMs: readObjectInteger(filter, "timeoutMs", path, { min: 1, max: 10_000 }) ?? 3_000,
+  };
+}
+
+function readMemoryModelReference(value: unknown, path: string): string {
+  if (typeof value !== "string" || value.trim() !== value || value.length === 0) {
+    throw new MonoAgentConfigError("invalid_json", `${path} must be a nonblank, trimmed agent-host model reference.`, { path });
+  }
+  try {
+    parseMonoRuntimeModelReference(value);
+  } catch (error) {
+    const reason = modelReferenceReason(error);
+    throw new MonoAgentConfigError("invalid_model_reference",
+      `${path} \`${modelReferenceEcho(value)}\` is not a valid runtime model reference: ${reason}`,
+      { path, reason });
+  }
+  return value;
 }
 
 function readMemoryEmbeddingsConfig(value: unknown): MemoryEmbeddingsConfig | undefined {

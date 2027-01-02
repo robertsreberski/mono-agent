@@ -129,3 +129,7 @@ memory injection on Telegram. Review the
 read-only `mono-agent memory profile show --json` output privately before
 turning on the profile. See [owner context](/memory/capture-and-recall/#optional-bujo-owner-context)
 for profile budgets and retained-session suppression.
+
+`memory.recall.filter` is a separate, optional [automatic recall filter](/memory/capture-and-recall/#optional-model-filter-for-automatic-recall)
+for owner web, TUI or ACP turns. It does not send Telegram messages to another
+model or change what `MemoryRecall` returns on Telegram.

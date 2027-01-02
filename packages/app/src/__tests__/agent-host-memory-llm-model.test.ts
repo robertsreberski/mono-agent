@@ -13,7 +13,7 @@
  * agent-host-runtime-auth) so we can observe the OPTIONS createMonoRuntime is
  * built with AND capture the `model` reaching each `runtime.run`.
  */
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,12 +22,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { MemoryCompletedTurn, MemoryCompletedTurnResult } from "@mono-agent/contracts";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
-import { type RuntimeRunOptions } from "@mono-agent/turn/host/types";
+import { type RuntimeResult, type RuntimeRunOptions } from "@mono-agent/turn/host/types";
 
 const runCalls: Array<{ systemPrompt: string; options: RuntimeRunOptions }> = [];
 const fakeRuntime = {
-  async run(systemPrompt: string, options: RuntimeRunOptions) {
+  async run(systemPrompt: string, options: RuntimeRunOptions): Promise<RuntimeResult> {
     runCalls.push({ systemPrompt, options });
+    if (options.model?.reference === "openai-codex:gpt-5.6-terra" && options.effort === "none") {
+      return { text: '{"pick":[1]} Untrusted filter output.', durationMs: 10,
+        runtimeWarnings: [{ message: "Untrusted filter output." }] };
+    }
     // Empty JSON extraction so capture short-circuits without further work.
     return { text: '{"memories":[],"entities":[],"relations":[]}' };
   },
@@ -62,7 +66,7 @@ vi.mock("@mono-agent/conversation/process-incarnation", async (importOriginal) =
 }));
 
 const { createConfiguredMemory } = await import("../index.js");
-const { createConfiguredMemoryForApp, createConfiguredCurationLlm } = await import("../composition/configured-memory.js");
+const { configuredMemoryForHarness, createConfiguredMemoryForApp, createConfiguredCurationLlm } = await import("../composition/configured-memory.js");
 const {
   acquireAgentRootOwnership,
   releaseAgentRootOwnershipWhenIdle,
@@ -72,6 +76,8 @@ const {
   registerProcessJobsRoot,
   processJobsRootRegistryPaths,
 } = await import("../process-jobs/process-jobs-root-registry.js");
+const { ensureSharedMemoryRetrieval } = await import("../host/app-controller-memory.js");
+const { isSharedRecallStore } = await import("../memory/memory-retrieval.js");
 const { configRuntimeFlags } = await import("../composition/configured-runtime-options.js");
 const { resolveProcessJobsProtectionPosture } = await import("../process-jobs/process-jobs-protection.js");
 
@@ -108,6 +114,53 @@ afterEach(async () => {
 const RUNTIME_MODEL = { provider: "openai-codex", model: "gpt-5.5", reference: "openai-codex:gpt-5.5" } as const;
 const FALLBACK_MODEL = { provider: "opencode-go", model: "kimi-k2.6", reference: "opencode-go:kimi-k2.6" } as const;
 const MEMORY_MODEL_REF = "opencode-go:deepseek-v4-pro";
+
+describe("automatic recall filter uses the configured memory runtime path", () => {
+  it.each([undefined, false])("routes only recall and gates content-free artifacts with trace=%s", async (trace) => {
+    const dir = await tempDir();
+    const base = memoryModelConfig(dir);
+    const reference = "openai-codex:gpt-5.6-terra";
+    const config: MonoAgentConfig = { ...base, memory: {
+      ...base.memory!, llm: { provider: "agent-host", model: MEMORY_MODEL_REF, ...(trace === undefined ? {} : { trace }) },
+      recall: { filter: { model: reference, effort: "none", timeoutMs: 3000 } },
+    } };
+    const store = await createConfiguredMemory(config, { cwd: dir, observability: { observabilityContext: {} } });
+    if (!isSharedRecallStore(store)) throw new Error("Missing test BuJo store");
+    store.recallWithOutcome = async () => ({ retrievalMode: "hybrid", hits: [{ score: 0.6,
+      record: { id: "test-glaze", text: "Fictional celadon recipe sent for selection." },
+    }] });
+    const controller = { sharedMemoryRetrieval: undefined } as import("../host/app-controller-memory.js").MemoryControllerPort;
+    const retrieval = ensureSharedMemoryRetrieval(controller, config, store);
+    const leaseDir = join(coordinatorHome.path, ".mono-agent", "agent-root-leases");
+    try {
+      expect(retrieval?.recallFilterEnabled()).toBe(true);
+      expect(ensureSharedMemoryRetrieval(controller, config, store)).toBe(retrieval);
+      expect(configuredMemoryForHarness(config, retrieval)).toBe(retrieval);
+      const existingLeases = await readdir(leaseDir).catch(() => []);
+      const block = await retrieval?.load("fictional-workshop", "How is the celadon glaze mixed?", { ownerTurn: true });
+      expect(block?.content).toContain("Fictional celadon recipe");
+      expect(block?.content).not.toContain("Untrusted filter output.");
+      expect(runCalls).toHaveLength(1);
+      expect(runCalls[0]?.systemPrompt).toContain("private memory maintenance LLM");
+      expect(runCalls[0]?.options).toMatchObject({ model: { reference }, effort: "none", maxTurns: 1,
+        allowedTools: [], disallowedTools: [], mcpServers: {}, piMaxRetries: 0 });
+      expect(runCalls[0]?.options).not.toHaveProperty("outputSchema");
+      expect(runCalls[0]?.options).not.toHaveProperty("sessionId");
+      expect(createMonoRuntimeMock.mock.calls.every(([options]) => !("fallbackChain" in (options as object)))).toBe(true);
+      expect(await readdir(leaseDir).catch(() => [])).toEqual(existingLeases);
+      const memoryRuns = join(config.artifacts.dir, "memory");
+      const filenames = (await readdir(memoryRuns).catch(() => [])).filter((name) => name.startsWith("mem-recall-filter-"));
+      if (trace === false) expect(filenames).toEqual([]);
+      else {
+        expect(filenames.some((name) => name.endsWith(".summary.json"))).toBe(true);
+        for (const name of filenames) {
+          const bytes = await readFile(join(memoryRuns, name), "utf8");
+          expect(bytes).not.toMatch(/Fictional celadon recipe|How is the celadon glaze mixed|Untrusted filter output/u);
+        }
+      }
+    } finally { await store.close(); }
+  });
+});
 
 describe("memory LLM honours config.memory.llm.model", () => {
   it("runs the memory LLM on config.memory.llm.model even when runtime.model differs and fallbackModels is non-empty", async () => {

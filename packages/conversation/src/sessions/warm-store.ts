@@ -14,10 +14,17 @@ export function assertConversationHistoryVersion(value: unknown): asserts value 
   }
 }
 
+export interface PreviousMemoryExchange {
+  readonly previousUser?: string;
+  readonly previousAssistant?: string;
+}
+
 export interface RuntimeSessionRecord {
   modelKey?: string;
   /** Process-local budget and one-shot boundary; never serialized. */
   recovery?: { failureUsed: boolean; nextOutcome?: "cancelled" | "failed" };
+  /** Opt-in, bounded metadata; never included in the exported session snapshot. */
+  previousMemoryExchange?: PreviousMemoryExchange;
   readonly conversationId: string;
   readonly providerSessionId: string;
   providerSessionRevision?: number;
@@ -69,6 +76,7 @@ export interface RuntimeSessionStore {
     historyVersion?: string,
     modelKey?: string,
     recovery?: RuntimeSessionRecord["recovery"],
+    previousExchange?: PreviousMemoryExchange,
   ): void;
   /**
    * When `providerSessionId` is given, evicts only if it still matches the
@@ -178,6 +186,7 @@ export function createRuntimeSessionStore(options: RuntimeSessionStoreOptions): 
       historyVersion?: string,
       modelKey?: string,
       recovery?: RuntimeSessionRecord["recovery"],
+      previousExchange?: PreviousMemoryExchange,
     ): void {
       if (disposed) {
         return;
@@ -199,6 +208,8 @@ export function createRuntimeSessionStore(options: RuntimeSessionStoreOptions): 
           stored.record.modelKey = modelKey;
         }
         if (recovery !== undefined) stored.record.recovery = recovery;
+        if (previousExchange === undefined) delete stored.record.previousMemoryExchange;
+        else stored.record.previousMemoryExchange = previousExchange;
         stored.record.lastActivityAt = now();
         if (providerSessionRevision === undefined) delete stored.record.providerSessionRevision;
         else stored.record.providerSessionRevision = providerSessionRevision;
@@ -226,6 +237,7 @@ export function createRuntimeSessionStore(options: RuntimeSessionStoreOptions): 
           ...(providerSessionRevision === undefined ? {} : { providerSessionRevision }),
           ...(historyVersion === undefined ? {} : { historyVersion }),
           ...(recovery === undefined ? {} : { recovery }),
+          ...(previousExchange === undefined ? {} : { previousMemoryExchange: previousExchange }),
           createdAt: timestamp,
           lastActivityAt: timestamp,
           busy: false,

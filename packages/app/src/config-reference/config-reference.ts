@@ -926,6 +926,7 @@ function setMemoryTierSchema(root: Record<string, JsonSchema>): void {
   // An omitted backend means the built-in BuJo store, so these conditions
   // intentionally do not require `backend`. Explicit external backends bypass
   // the tier matrix because they own extraction and capture server-side.
+  setRequired(root, ["memory", "recall", "filter"], ["model"]);
   (memory as Record<string, unknown>).allOf = [
     memoryTierRule("lite", {
       not: {
@@ -966,6 +967,10 @@ function setMemoryTierSchema(root: Record<string, JsonSchema>): void {
         properties: { [field]: { const: true } } } } },
       then: { required: ["mode"], properties: { mode: { const: "bujo" } } },
     })),
+    {
+      if: { required: ["recall"], properties: { recall: propertyPresentSchema("filter") } },
+      then: { required: ["mode"], properties: { mode: { const: "bujo" } } },
+    },
     {
       if: propertyPresentSchema("capture"),
       then: { properties: { mode: { const: "bujo" }, writeMode: { const: "capture" } }, required: ["mode", "writeMode"] },
@@ -1322,8 +1327,10 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
   } else if (field.jsonPath === "memory.capture.focus") {
     schema.minLength = 1;
     schema.maxLength = 2048;
-  } else if (field.jsonPath === "memory.capture.reconcileModel") {
+  } else if (field.jsonPath === "memory.capture.reconcileModel" || field.jsonPath === "memory.recall.filter.model") {
     schema.minLength = 1;
+  } else if (field.jsonPath === "memory.recall.filter.effort") {
+    schema.enum = EFFORT_LEVELS;
   } else if (field.jsonPath === "memory.capture.only") {
     schema.maxItems = 3;
     schema.uniqueItems = true;
@@ -1374,6 +1381,7 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
     "runtime.retry.maxBackoffMs": { minimum: 0, maximum: 300_000 },
     "cron.preflightTimeoutMs": { minimum: 1, maximum: 60_000 },
     "tools.web.search.maxRequestsPerRun": { minimum: 1, maximum: 20 },
+    "memory.recall.filter.timeoutMs": { minimum: 1, maximum: 10_000 },
   };
   const bounds = numericBounds[field.jsonPath];
   if (bounds !== undefined) {
@@ -1593,6 +1601,8 @@ function defaultValueFor(id: string): SettingsJsonValue | undefined {
     "memory.recallTool.enabled": true,
     "memory.recall.intentExpiry": false,
     "memory.recall.recency": false,
+    "memory.recall.filter.effort": "none",
+    "memory.recall.filter.timeoutMs": 3_000,
     "memory.capture.intentLifecycle": false,
     "memory.profile.enabled": false,
   "memory.rememberTool.enabled": true,
@@ -1711,6 +1721,7 @@ function exampleFor(id: string): SettingsJsonValue {
     "memory.capture.focus": "Keep durable coding preferences and verified lessons; skip PR and CI status.",
     "memory.capture.only": ["preference", "lesson"],
     "memory.capture.reconcileModel": "openai-codex:gpt-6-sol",
+    "memory.recall.filter.model": "openai-codex:gpt-5.6-terra",
     "sandbox.mode": "native",
     "traceability.sourceId": "my-agent",
     "traceability.sourceLabel": "My Agent",
@@ -1779,6 +1790,9 @@ function descriptionFor(id: string): string {
   if (id === "runtime.session.continuity.enabled") return "Default-on durable conversation evidence and History (said scope) retrieval in the current logical conversation. No memory backend is required. Retains sanitized user/assistant text, portable summaries and permitted tool text in the existing sidecar, at most 1 MiB per record within its shared 256 MiB payload budget. Pins never silently expire; capacity exhaustion reports degraded continuity. Disabled capture does not upgrade a v2 sidecar; existing v3 evidence stays on disk for doctor, stats and purge, but History (said scope) is not registered while disabled. Disabling continuity leaves previously retained evidence and any pending purges at rest until continuity is re-enabled or storage is purged via session admin or restart --clear-sessions. That evidence is never served while a purge is pending. Enabling upgrades the tool-history sidecar to v3 in place; older binaries refuse it, so rollback requires a pre-upgrade backup. Set runtime.session.continuity.enabled=false to opt out with legacy capture/storage behavior. This does not add a ledger, paid upkeep or tool-result clearing; deterministic cold packs are controlled separately by packEnabled.";
   if (id === "runtime.session.modelSwitch.enabled") return "OFF-default Web-only durable model switching. Requires continuous sessions and an explicit runtime.session.root path (the default store does not enable it). Every model change, including a return to an earlier model, uses a structured handoff (outgoing summary, then the previously validated summary plus later history, then incoming summary); there is no summary-less model change and native session state is never reused across models. Only Web persisted user-message IDs authorize switches or new summary generations (at most two billed summary calls per switch per generation); No-ID turns on non-native conversations keep the original cold-replay path; no-ID turns on native conversations inherit the current model even when a different sticky model is declared; model-specific context-window overrides for that different model do not carry. Changing runtime.model does not move existing native conversations until a persisted Web message selects the new model. Pending messages are not queued or replayed. With this on, Web turns with a persisted message ID (including a new conversation's first message) and no-ID wakes on native conversations use the primary model only: no configured fallback-chain backup or router re-attempt. Prepared requests resolve ordinary provider authentication on each actual call, including OAuth refresh; credentials are not lease-pinned. Other turns keep fallbacks.";
   if (id === "memory.capture.intentLifecycle") return "BuJo capture-only, default-off owner-supported intention state and inclusive civil end proposals. Reuses note status and due=; state changes supersede, never infer completion from a date. Tasks stay authoritative in the task app.";
+  if (id === "memory.recall.filter.model") return "Optional BuJo-only automatic recall selector, off when the filter block is absent. Eligible owner messages send up to 12 recalled lines, the current message and the previous exchange (when known) to this model's provider. It adds about 1–2 seconds and can pick up to three lines or none. Timeout, invalid output or provider failure uses the existing score-only selection; no model fallback. Explicit MemoryRecall is unchanged.";
+  if (id === "memory.recall.filter.effort") return "Reasoning effort for the optional automatic recall selector. Defaults to none to avoid a slow provider default.";
+  if (id === "memory.recall.filter.timeoutMs") return "Hard recall-selection deadline in milliseconds (1–10000). Defaults to 3000; failure or timeout uses score-only automatic recall.";
   if (id === "memory.recall.intentExpiry") return "BuJo-only, default-off: exclude all dated notes and done/dropped notes from automatic sections, including unexpired/ambiguous legacy dates. Deliberate recall interprets reviewed note due= as an inclusive civil end. Requires reviewed curate audit before enablement; independent of intentLifecycle; no backfill.";
   if (id === "memory.recall.recency") return "BuJo-only, default-off bounded secondary recency ranking for relevance-qualified deliberate event/unlabelled-note hits: at most 0.02, 30-day half-life. Facts/preferences never decay; base scores, floors and automatic retrieval are unchanged.";
   if (id === "tools.allowedTools") return "Allow tool names or * (default); disallowedTools wins. On ordinary parent web turns, CreateChildConversation can request autonomous work and ListChildConversations reads child previews independently of conversationRead.";

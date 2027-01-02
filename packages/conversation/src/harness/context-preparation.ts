@@ -15,6 +15,8 @@ import { ConversationHarnessError } from "./error.js";
 import { representedContinuityToolRecordIds } from "./turn-continuity.js";
 import { sessionContextBlock } from "./session-context.js";
 import { memorySenderToken, memoryUserText } from "./memory-persistence.js";
+import { previousMemoryExchange } from "./memory-recall-input.js";
+import type { PreviousMemoryExchange } from "../sessions/warm-store.js";
 import { isCronRequest, runSourceFromRequest } from "./request-routing.js";
 import { prepareToolHistoryProjection, renderToolHistoryProjection, type PreparedToolHistoryProjection, type HistoryToolAvailability } from "../tool-history/projection.js";
 
@@ -27,6 +29,8 @@ export async function prepareHarnessContext(
     readonly turnId: string;
     readonly isolated?: boolean;
     readonly originalUserMessage?: string;
+    /** Bounded copy from a confirmed warm session, never used for cold replay. */
+    readonly previousMemoryExchange?: PreviousMemoryExchange;
     /** Canonical history captured under the store's conversation lease. */
     readonly historyOverride?: readonly HistoryMessage[];
   },
@@ -50,7 +54,11 @@ export async function prepareHarnessContext(
     // stable system instructions and never enters canonical history replay.
     const memory = request.continuation === undefined
       ? await loadHarnessMemory(options, request, contextOptions.turnId, contextOptions.originalUserMessage, emit,
-        contextOptions.historyMode === "omitted", contextOptions.isolated === true)
+        contextOptions.historyMode === "omitted", contextOptions.isolated === true,
+        options.memoryRecallFilter !== true ? undefined : contextOptions.historyMode === "omitted"
+          ? (contextOptions.historyOverride === undefined ? contextOptions.previousMemoryExchange
+            : previousMemoryExchange(contextOptions.historyOverride))
+          : previousMemoryExchange(history))
       : undefined;
     const selectedSkills = await loadHarnessSkills(options, skillsCache);
     const peerCaller = await options.verifiedPeerCallerFor?.({ request });
@@ -268,6 +276,7 @@ async function loadHarnessMemory(
   emit?: (event: RuntimeEventLike) => void,
   retainedContext = false,
   isolated = false,
+  previousExchange?: PreviousMemoryExchange,
 ): Promise<ContextBlockInput | undefined> {
     let block;
     try {
@@ -282,8 +291,9 @@ async function loadHarnessMemory(
       const observedAt = options.now?.() ?? new Date();
       const localDate = `${observedAt.getFullYear()}-${String(observedAt.getMonth() + 1).padStart(2, "0")}-${String(observedAt.getDate()).padStart(2, "0")}`;
       const base = originalUserMessage ?? request.userMessage;
+      const ownerMessage = memoryUserText({ ...request, userMessage: base });
       const query = request.userMessage.startsWith(base)
-        ? memoryUserText({ ...request, userMessage: base }) + request.userMessage.slice(base.length)
+        ? ownerMessage + request.userMessage.slice(base.length)
         : request.userMessage;
       block = await options.memory?.load(request.conversationId, query, {
         turnId,
@@ -295,8 +305,14 @@ async function loadHarnessMemory(
         hostInstant: observedAt.toISOString(),
         ...(senderToken === undefined ? {} : { senderToken }),
         ...(ownerTurn ? { ownerTurn: true as const } : {}),
+        ...(ownerTurn && options.memoryRecallFilter === true ? { recallFilter: {
+          abortSignal: request.abortSignal,
+          message: ownerMessage.slice(0, 1000),
+          ...previousExchange,
+        } } : {}),
       });
     } catch {
+      if (options.memoryRecallFilter === true) request.abortSignal.throwIfAborted();
       // A slow or failing memory backend (e.g. embeddings timeout / circuit
       // breaker open) must never block or fail the turn — degrade to empty
       // memory and surface a warning so the turn proceeds.

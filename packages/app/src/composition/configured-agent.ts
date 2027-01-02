@@ -546,6 +546,7 @@ async function createConfiguredConversationHarnessInternal(
         }),
     ...(runtimeForModel === undefined ? {} : { runtimeForModel }),
     ...(memory === undefined ? {} : { memory }),
+    ...(memory instanceof MemoryRetrievalService && memory.recallFilterEnabled() ? { memoryRecallFilter: true as const } : {}),
     memoryWriteMode: config.memory?.writeMode ?? "disabled",
     ...(config.memory?.capture?.cron === undefined ? {} : { memoryCaptureCron: config.memory.capture.cron }),
     ...(config.memory?.capture?.webhook === undefined ? {} : { memoryCaptureWebhook: config.memory.capture.webhook }),

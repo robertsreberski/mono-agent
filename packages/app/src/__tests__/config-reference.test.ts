@@ -94,6 +94,9 @@ const EXPECTED_CORE_FIELD_TYPES: Record<keyof typeof CORE_CONFIG_FIELD_IDS, Conf
   "memory.recallTool.enabled": "boolean",
   "memory.recall.intentExpiry": "boolean",
   "memory.recall.recency": "boolean",
+  "memory.recall.filter.model": "string",
+  "memory.recall.filter.effort": "string",
+  "memory.recall.filter.timeoutMs": "integer",
   "memory.capture.intentLifecycle": "boolean",
   "memory.profile.enabled": "boolean",
   "memory.rememberTool.enabled": "boolean",
@@ -648,6 +651,23 @@ describe("config reference", () => {
     expect(schemaNode(schema, "memory", "mode").default).toBe("lite");
     expect(schemaNode(schema, "memory", "writeMode").default).toBe("disabled");
     expect(schemaNode(schema, "memory", "recallTool", "enabled").default).toBe(true);
+  });
+
+  it("requires a model for the strict, BuJo-only recall filter schema", () => {
+    const schema = buildMonoAgentConfigSchema() as SchemaNode;
+    const memory = schemaNode(schema, "memory");
+    const filter = schemaNode(schema, "memory", "recall", "filter");
+    expect(filter).toMatchObject({ type: "object", additionalProperties: false, required: ["model"], properties: {
+      model: { type: "string", minLength: 1 }, effort: { default: "none" },
+      timeoutMs: { type: "integer", minimum: 1, maximum: 10_000, default: 3000 },
+    } });
+    expect(filter).not.toHaveProperty("default");
+    expect(memory.allOf).toContainEqual({
+      if: { required: ["recall"], properties: { recall: { required: ["filter"], properties: { filter: {} } } } },
+      then: { required: ["mode"], properties: { mode: { const: "bujo" } } },
+    });
+    expect(findUnknownAppConfigPaths({ memory: { recall: { filter: { model: "openai-codex:gpt-5.6-terra", typo: true } } } }))
+      .toEqual(["memory.recall.filter.typo"]);
   });
 
   it("documents the default durable sessions root and its false opt-out", () => {

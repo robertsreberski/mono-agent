@@ -409,7 +409,7 @@ Automatic recall at the start of a turn shows a small **possibly relevant** bloc
 - – Morgan prefers green tea. (recorded 2026-05-01; current; you said)
 ```
 
-Selection uses scores only, with no question grammar or word lists, so it works the same way in any language:
+By default, selection uses scores only, with no question grammar or word lists, so it works the same way in any language:
 - the strongest hybrid (embedding-first) hit must reach `0.62`;
 - further lines must score within `0.04` of it;
 - at most three lines are shown, and identical text appears once;
@@ -440,6 +440,37 @@ You can exercise the same hybrid scoring config-aware from the agent folder with
 ```bash
 mono-agent memory search "what did we decide about the rollout?"
 ```
+
+### Optional model filter for automatic recall
+
+`memory.recall.filter` is **off by default** and only available in BuJo mode.
+Add it inside `memory.recall` in an otherwise valid BuJo config:
+
+```json
+{
+  "filter": { "model": "openai-codex:gpt-5.6-terra", "effort": "none", "timeoutMs": 3000 }
+}
+```
+
+Choose a small, fast agent-host model. On eligible owner messages the host
+sends the current message (first 1,000 characters), the previous user message
+(last 300) and answer (first 500) when already known in the same conversation,
+and up to 12 recalled lines (260 characters of text each) to **that model's
+provider**. This crosses the provider boundary even if the answering model
+runs locally. The candidates are best-ranked first, exclude same-conversation
+memories and do not use the `0.62` floor or the `0.04` window. The filter can
+choose up to three lines or none. It cannot supply any new prompt text.
+
+Expect about 1–2 seconds of added delay on eligible owner messages. Effort
+explicitly defaults to `none` so omission does not select a slower provider
+default. The deadline defaults to 3,000 ms (valid range: 1–10,000 ms). Slow,
+failed, or invalid results use exactly the score-only selection; the host does
+not try another model. A cancelled turn stays cancelled. No filter call runs
+on short context-free replies, non-owner turns, host wakes, degraded retrieval,
+or when no candidate can be shown. Labelled background, the owner profile and
+explicit `MemoryRecall` are unchanged. When `memory.llm.trace` is enabled (the
+default), the filter records a memory run without candidate, message or model
+output text.
 
 ### Entity graph (bujo auto)
 

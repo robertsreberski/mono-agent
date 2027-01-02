@@ -26,7 +26,8 @@ const parseModel = (raw: unknown) => {
 const allRoutes = (config: MonoAgentConfig, json: SettingsJson) => {
   const upkeep = config.runtime.session.continuity?.upkeep?.extractionModel;
   const configured = [...routes(config), ...(upkeep ? [upkeep] : []),
-    ...(config.memory?.llm?.provider === "agent-host" ? parseModel(config.memory.llm.model) : []), ...parseModel(config.memory?.capture?.reconcileModel)];
+    ...(config.memory?.llm?.provider === "agent-host" ? parseModel(config.memory.llm.model) : []), ...parseModel(config.memory?.capture?.reconcileModel),
+    ...parseModel(config.memory?.recall?.filter?.model)];
   for (const [section, key] of [["cron", "jobs"], ["webhook", "endpoints"]] as const) {
     const parent = record(json[section]);
     const rows = parent?.[key];

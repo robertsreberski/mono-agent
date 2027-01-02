@@ -4769,6 +4769,24 @@ describe("validateMonoAgentFolder — provider credentials section", () => {
     expect(creds.details.join("\n")).not.toContain("Memory LLM openai-codex");
   });
 
+  it("reports the BuJo recall filter model and missing credentials while writes are disabled", async () => {
+    const authPath = await writeAuthStore({});
+    await writeModelsStore(["opencode-go"]);
+    const model = "openai-codex:gpt-6.1-terra";
+    const configPath = await writeCredConfig({
+      runtime: { model: "opencode-go:kimi-k3" }, providers: { piAuthPath: authPath },
+      memory: { mode: "bujo", path: dir, writeMode: "disabled",
+        embeddings: { provider: "openai", model: "text-embedding-3-small", apiKey: "sk-test" },
+        llm: { provider: "ollama", model: "qwen3.6:latest" }, recall: { filter: { model } },
+      },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
+    expect(sectionById(report, "credentials").details.join("\n"))
+      .toContain(`Recall filter model ${model}: no Pi credentials found for provider`);
+    expect(sectionById(report, "memory").details.join("\n"))
+      .toContain(`Recall filter model: ${model} (effort none, 3000 ms deadline).`);
+  });
+
   it("ignores credentials and model resolution for a globally disabled webhook", async () => {
     const authPath = await writeAuthStore({});
     const configPath = await writeCredConfig({

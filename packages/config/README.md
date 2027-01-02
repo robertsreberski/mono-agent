@@ -412,6 +412,11 @@ for budgets, privacy boundaries and retained-session behavior.
 
 ### Optional supported intentions and recency
 
+BuJo-only `memory.recall.filter` is absent by default. A present block must
+specify a valid agent-host `model` and can override `effort` (default `none`)
+and `timeoutMs` (default 3,000, range 1–10,000). See the
+[automatic recall filter](../../docs/memory/capture-and-recall.md#optional-model-filter-for-automatic-recall).
+
 BuJo-only `memory.capture.intentLifecycle`, `memory.recall.intentExpiry` and
 `memory.recall.recency` independently default off. Owner-supported intention
 proposals reuse note statuses and `due=`, with superseded history for changes;

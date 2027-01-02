@@ -92,6 +92,22 @@ export async function memorySection(
     }
   }
 
+  const filter = config.memory.recall?.filter;
+  if (filter !== undefined) {
+    try {
+      const model = parseMonoRuntimeModelReference(filter.model);
+      details.push(`Recall filter model: ${displayReferenceOf(model)} (effort ${filter.effort}, ${filter.timeoutMs} ms deadline).`);
+      const resolutionIssue = piModelResolutionIssue(config, model);
+      if (resolutionIssue !== undefined) {
+        status = "error";
+        details.push(`Recall filter model ${displayReferenceOf(model)}: ${resolutionIssue}.`);
+      }
+    } catch (error) {
+      status = "error";
+      details.push(`Recall filter model ${displayText(filter.model)}: ${displayReason(error)}.`);
+    }
+  }
+
   if (config.memory.mode === "bujo") {
     // Report consolidation scheduler cadence.
     const consolidationEnabled = config.memory.consolidation?.enabled !== false;
