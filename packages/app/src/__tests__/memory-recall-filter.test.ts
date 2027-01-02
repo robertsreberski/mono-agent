@@ -197,6 +197,20 @@ describe("automatic BuJo recall filter", () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
+  it("does not offer a superseded copy of a current line that was already served", async () => {
+    const text = "Use the teal ceramic glaze.";
+    const current = hit("current", text);
+    const complete = vi.fn<LlmComplete["complete"]>().mockResolvedValue('{"pick":[1]}');
+    let candidates = [current];
+    const service = new MemoryRetrievalService(fakeStore(() => hybrid(candidates)), { intentExpiry: true, filter: filter(complete) });
+    await service.load(scope, query, owner("cold"));
+    service.recordInvocation("cold");
+    complete.mockClear();
+    candidates = [current, hit("old", text, 0.89, { supersededBy: "current" })];
+    expect(await service.load(scope, query, owner("warm", { retainedContext: true }))).toBeUndefined();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
   it("reuses one decision on warm retry after the first explicit tool endpoint is cleaned up", async () => {
     const dir = await mkdtemp(join(tmpdir(), "recall-retry-"));
     const path = join(dir, "IDENTITY.md");
@@ -209,9 +223,10 @@ describe("automatic BuJo recall filter", () => {
       providerSessionId: "workshop-session" }));
     run.mockResolvedValueOnce({ text: "Glaze tests look good.", providerSessionId: "workshop-session" });
     run.mockRejectedValueOnce(Object.assign(new Error("stale session"), { failureKind: "session_not_found" }));
+    const sessionEvents: unknown[] = [];
     const harness = createConversationHarness({ identityPath: path, cwd: dir, memory: service, memoryRecallFilter: true,
       runtime: { run, disposeSession: async () => true }, historyStore: createInMemoryHistoryStore(),
-      model: parseMonoRuntimeModelReference("openai-codex:gpt-5.6-terra"), session: { mode: "continuous", idleTimeoutMs: 60_000 },
+      model: parseMonoRuntimeModelReference("openai-codex:gpt-5.6-terra"), session: { mode: "continuous", idleTimeoutMs: 60_000, onSessionEvent: (event) => { sessionEvents.push(event); } },
       runtimeOptionsForRequest: async ({ runId }) => await openRecall({ runId }),
     });
     try {
@@ -224,6 +239,9 @@ describe("automatic BuJo recall filter", () => {
       expect(complete).toHaveBeenCalledTimes(2);
       expect(promptPayload(complete.mock.calls[0]![0])).not.toHaveProperty("previous_user");
       expect(promptPayload(complete.mock.calls[1]![0])).toMatchObject({ previous_user: query, previous_assistant: "Glaze tests look good." });
+      // Session events feed trace metadata, so they must carry no conversation text.
+      expect(JSON.stringify(sessionEvents)).toContain("workshop-session");
+      expect(JSON.stringify(sessionEvents)).not.toMatch(/green ceramic glaze|Glaze tests look good|previousMemoryExchange/u);
     } finally { await harness.dispose?.(); await rm(dir, { recursive: true, force: true }); }
   });
 

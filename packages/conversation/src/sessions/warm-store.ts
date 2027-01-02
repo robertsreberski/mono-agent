@@ -266,7 +266,9 @@ export function createRuntimeSessionStore(options: RuntimeSessionStoreOptions): 
       return true;
     },
     list(): readonly RuntimeSessionSnapshot[] {
-      return [...entries.values()].map((stored) => ({ ...stored.record }));
+      // Snapshots reach session events and trace metadata. Keep process-local
+      // fields out: the previous exchange is conversation text.
+      return [...entries.values()].map(({ record: { recovery: _recovery, previousMemoryExchange: _exchange, ...snapshot } }) => snapshot);
     },
     async disposeAll(): Promise<void> {
       disposed = true;

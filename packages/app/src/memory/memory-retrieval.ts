@@ -392,11 +392,12 @@ export class MemoryRetrievalService implements MemoryStore {
             !profileIds.has(record.id) && (!this.intentExpiry || automaticIntentEligible(record))
             && !presentation?.profileLines.has(`- ${safeLine(record.text)}`) && !backgroundLines.has(`- ${safeLine(record.text)}`));
           const attributions = recallAttributions(this.store, candidates);
-          const eligible = candidates.filter((hit) => {
+          // Resolve identical texts first, as the score-based selection does: a
+          // served current line must not let its superseded copy through.
+          const unique = uniqueFilterCandidates(candidates, asOf, now).filter((hit) => {
             const entry = formatPossiblyRelevantBlock([hit], attributions, filteredBudget, asOf, now);
             return entry !== undefined && visible(entry.content).length > 0;
           });
-          const unique = uniqueFilterCandidates(eligible, asOf, now);
           if (unique.length > 0) {
             const selected = await this.filter.select(conversationId, turnId, query,
               asOf ?? new Date().toISOString().slice(0, 10), unique.map(({ record }) => record), options);

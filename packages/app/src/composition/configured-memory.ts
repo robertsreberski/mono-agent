@@ -227,7 +227,7 @@ export async function createConfiguredMemoryInternal(
         ? classifier : llm).complete(prompt, options);
     },
   };
-  const filterLlm = filter === undefined ? undefined : await configuredRecallFilterLlm(config, filter,
+  const filterLlm = filter === undefined ? undefined : configuredRecallFilterLlm(config, filter,
     deps.memoryRuntime, recording, llmConfig.provider !== "agent-host" || llmConfig.trace !== false);
   const { focus, only } = config.memory.capture ?? {};
   const { filter: _filter, ...storeRecall } = config.memory.recall ?? {};
@@ -247,13 +247,13 @@ export async function createConfiguredMemoryInternal(
   return store;
 }
 
-async function configuredRecallFilterLlm(
+function configuredRecallFilterLlm(
   config: MonoAgentConfig,
   filter: { readonly model: string; readonly effort: EffortLevel },
   runtime: MonoRuntimeLike | undefined,
   recording: RecorderCompositionDeps | undefined,
   trace: boolean,
-): Promise<LlmComplete> {
+): LlmComplete {
   const model = parseMonoRuntimeModelReference(filter.model);
   const transport = config.providers?.piNative?.transport;
   return createAgentHostMemoryLlm({
@@ -270,7 +270,7 @@ async function configuredRecallFilterLlm(
       piMaxRetries: 0,
       compaction: { enabled: false },
     },
-    ...(trace ? { recording: { deps: recording ?? await recorderCompositionDeps(config, {}) } } : {}),
+    ...(trace && recording !== undefined ? { recording: { deps: recording } } : {}),
   });
 }
 
