@@ -1,15 +1,11 @@
 <article class="doc">
   <p class="kicker">Try it</p>
   <h1>Search meets its 200 ms target once about half of all queries hit the cache</h1>
-  <p class="lead">Move the hit rate and watch the average request time. Today's 12% is where 0.44 sits.</p>
+  <p class="lead">Today's 12% hit rate gives an average of 338 ms. Move the hit rate and watch the average request time.</p>
 
   <section>
     <label for="rate">Cache hit rate <output id="rate-out" for="rate">12%</output></label>
     <input id="rate" type="range" min="0" max="100" step="1" value="12">
-    <div class="parts" id="share" role="img" aria-label="12% of queries are hits, 88% are misses">
-      <i class="accent" id="hits" style="--v:12"></i>
-      <i class="dim" id="misses" style="--v:88">Misses 88%</i>
-    </div>
     <ul class="bars" id="times" style="--max:400" aria-live="polite">
       <li id="now" class="bad" style="--v:338"><span>Average now</span><b>338 ms</b></li>
       <li class="dim" style="--v:200"><span>Target</span><b>200 ms</b></li>
@@ -35,7 +31,6 @@
 </article>
 <script>
   const rate = document.getElementById("rate"), out = document.getElementById("rate-out");
-  const hits = document.getElementById("hits"), misses = document.getElementById("misses"), share = document.getElementById("share");
   const now = document.getElementById("now"), seg = document.querySelectorAll("[data-miss]");
   const hint = document.getElementById("hint-text"), takeaway = document.getElementById("takeaway-text");
   // What each miss cost means for the target: the words follow the selected one.
@@ -49,11 +44,6 @@
   function draw() {
     const h = rate.value / 100, avg = Math.round(h * 30 + (1 - h) * miss);
     out.textContent = rate.value + "%";
-    hits.style.setProperty("--v", rate.value);
-    hits.textContent = rate.value >= 20 ? "Hits " + rate.value + "%" : "";
-    misses.style.setProperty("--v", 100 - rate.value);
-    misses.textContent = rate.value <= 80 ? "Misses " + (100 - rate.value) + "%" : "";
-    share.setAttribute("aria-label", rate.value + "% of queries are hits, " + (100 - rate.value) + "% are misses");
     now.style.setProperty("--v", avg);
     now.className = avg > 200 ? "bad" : "good";
     now.querySelector("b").textContent = avg + " ms";

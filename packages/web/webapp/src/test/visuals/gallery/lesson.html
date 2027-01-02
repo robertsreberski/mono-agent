@@ -27,7 +27,7 @@
           <li class="hot"><b>Cache</b><small>same text, same key</small></li>
           <li><b>Rank</b><small>misses only</small></li>
         </ol>
-        <p>Two people typing the same words share one key, so the second one is a hit.</p>
+        <p>Two people typing the same words share one key, so the second request is a hit and skips ranking.</p>
       </section>
       <section data-tab="Step before the cache">
         <ol class="flow">
@@ -35,7 +35,7 @@
           <li class="hot"><b>Rank</b><small>order changes per query</small></li>
           <li><b>Cache</b><small>key: text and order</small></li>
         </ol>
-        <p>If ranking adds anything personal or time-based to the key, the same words no longer give the same key, and almost everything is a miss.</p>
+        <p>Ranking adds its order to the key, so the same words no longer share one key, and almost every request is a miss.</p>
       </section>
     </div>
   </section>

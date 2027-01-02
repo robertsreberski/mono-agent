@@ -781,6 +781,31 @@ describe("behaviours on awkward pages", { timeout: 30_000 }, () => {
   });
 });
 
+describe("a long page", { timeout: 30_000 }, () => {
+  it("sets a section, and whatever follows one, apart from the group before, and keeps a quiz to the text's measure", async () => {
+    await page.viewport(1440, 1000);
+    const id = idFor(97);
+    const html = `<article class="doc"><h1>Title</h1><p id="lead" class="lead">Lead.</p>
+      <section id="one"><h2>One</h2><p id="text">${"Readable words in a row. ".repeat(12)}</p><p id="more">More.</p></section>
+      <section id="two"><h2>Two</h2><div class="quiz"><p>Pick</p><button data-right>Yes</button><button>No</button></div></section>
+      <p id="source" class="source">Source.</p></article>`;
+    await settled(id, await open(id, html));
+    const gaps = await inside<Record<string, number>>(id, `(() => {
+      const box = (name) => document.querySelector(name).getBoundingClientRect();
+      const gap = (above, below) => Math.round(box(below).top - box(above).bottom);
+      return {
+        within: gap("#text", "#more"), section: gap("#lead", "#one"), next: gap("#one", "#two"), after: gap("#two", "#source"),
+        text: Math.round(box("#text").width), quiz: Math.round(box(".quiz").width), page: Math.round(box(".doc").width),
+      };
+    })()`);
+    // 12px inside a group; 36px before a section and before what follows the last one.
+    expect(gaps).toMatchObject({ within: 12, section: 36, next: 36, after: 36 });
+    // The choices are as wide as the lines of text above them, not the whole page.
+    expect(gaps.quiz).toBe(gaps.text);
+    expect(gaps.quiz).toBeLessThan(gaps.page);
+  });
+});
+
 /** Computed layout of every element marked `data-probe`, in order, with its ::before content. */
 const PROBE = `[...document.querySelectorAll("[data-probe]")].map((element) => {
   const style = getComputedStyle(element);

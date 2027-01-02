@@ -29,17 +29,16 @@
   <section class="split">
     <div>
       <h2>Ranking is now most of a slow request</h2>
-      <p>In a typical 462 ms request, ranking takes <b>270 ms</b>. The index lookup and the cache check have not changed since 0.43.</p>
+      <p>In a typical 462 ms request, ranking takes <b>270 ms</b>. The index lookup and everything else take what they took in 0.43.</p>
     </div>
     <figure>
       <figcaption>Where the time goes in one 462 ms request</figcaption>
-      <div class="parts" role="img" aria-label="Ranking 270 ms, index lookup 110 ms, cache check 28 ms, other 54 ms">
+      <div class="parts" role="img" aria-label="Of 462 ms: ranking 270, index lookup 110, other 82">
         <i class="accent" style="--v:270"><b>Ranking</b> 270</i>
         <i class="dim" style="--v:110">Index 110</i>
-        <i class="dim" style="--v:28"></i>
-        <i class="dim" style="--v:54">Other</i>
+        <i class="dim" style="--v:82">Other 82</i>
       </div>
-      <small>The unlabelled sliver is the cache check, 28 ms. Milliseconds, median of the slowest 5% of requests.</small>
+      <small>Milliseconds, median of the slowest 5% of requests.</small>
     </figure>
   </section>
 

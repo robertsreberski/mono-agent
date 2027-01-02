@@ -139,7 +139,7 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 :where(.doc figcaption) { color: var(--text-muted); font-size: var(--text-sm); }
 .doc { display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-lg); line-height: 1.6; }
 .doc > :where(section), .deck > :where(section), .compare > *, ${PANEL} { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.doc > * + :is(section, h2) { margin-top: var(--space-5); }
+.doc > * + :is(section, h2), .doc > section + * { margin-top: var(--space-5); }
 :where(.doc, .doc > section, .deck > section, .compare > *, ${PANEL}) > :where(button, select) { align-self: flex-start; }
 .doc section > * + h3 { margin-top: var(--space-2); }
 ${HEADED} :is(h1, h2, h3) { margin: 0; color: var(--text); font-size: var(--text-lg); font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; text-wrap: balance; }
@@ -250,7 +250,7 @@ figure > .mark { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--
 @media (pointer: coarse) { .tabs[data-kit-as="tabs"] > [data-kit-tabs] > button { min-width: 44px; } }
 .stepper[data-kit-as="stepper"] > [data-kit-bar] { display: flex; align-items: center; gap: var(--space-3); color: var(--text-soft); font-size: var(--text-md); }
 .stepper[data-kit-as="stepper"] > [data-kit-bar] > [aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.quiz[data-kit-as] { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.quiz[data-kit-as] { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); max-width: 68ch; }
 .quiz[data-kit-as] > button { height: auto; padding-block: 8px; font-size: inherit; text-align: left; }
 .quiz[data-kit-as] > .why { color: var(--text-soft); }
 .quiz[data-kit-as="quiz"] > [data-kit-picked] { border-color: var(--danger); background: var(--danger-soft); }
