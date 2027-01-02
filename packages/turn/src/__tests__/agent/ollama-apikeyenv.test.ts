@@ -30,7 +30,7 @@ describe("hosted Ollama apiKeyEnv resolution", () => {
   it("configures from apiKeyEnv alone", () => {
     const configured: any = ollamaProvider.configure(
       { ollama: { baseUrl: "https://ollama.com", apiKeyEnv: ENV_NAME } },
-      "ollama",
+      true,
     );
     // Without the fix this is { error: "Hosted Ollama Web Search requires a
     // resolved API key.", code: "auth_missing" } because the loader only
@@ -98,7 +98,7 @@ describe("hosted Ollama apiKeyEnv resolution", () => {
   });
 
   it.each([
-    { backend: ["ollama", "searxng"], attempts: ["ollama", "searxng"], failures: [{ backend: "ollama", code: "unavailable", requests: 0 }] },
+    { backend: ["ollama", "searxng"], attempts: ["ollama", "searxng"], failures: [{ backend: "ollama", code: "auth_missing", requests: 0 }] },
     { backend: ["searxng"], attempts: ["searxng"], failures: [] },
     { backend: "searxng", attempts: ["searxng"], failures: [] },
   ])("preparing hosted Ollama without a key does not stop $backend", async ({ backend, attempts, failures }) => {

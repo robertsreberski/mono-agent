@@ -113,23 +113,44 @@ describe("web request coordination lock with the mutation gate", () => {
     await expect(lstat(join(directory, ".lock"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("returns coordination_unavailable within the wait budget while another process holds the gate", async () => {
+  it("waits through lock contention longer than the old two-second cutoff without bypassing admission", async () => {
+    const directory = await webDirectory();
+    const held = await acquireOwnerPrivateLock(webControlLockOptions(directory));
+    expect(held).toBeDefined();
+    const coordinator = createHostWebRequestCoordinator({ directory });
+    let settled = false;
+    const pending = coordinator.acquire({ ...request(), kind: "parallel" });
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_250));
+      expect(settled).toBe(false);
+      await expect(lstat(join(directory, "state.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await held!.release(); }
+    const permit = await pending;
+    await permit.complete({ status: "ok" });
+  }, 10_000);
+
+  it.each([
+    { operation: "inspect", minimum: 1_500, maximum: 4_500 },
+    { operation: "acquire", minimum: 5_500, maximum: 10_000 },
+  ] as const)("fails closed from $operation when another process holds the gate past its wait budget", async ({ operation, minimum, maximum }) => {
     const directory = await webDirectory();
     const holder = await gateHolder(directory);
     const coordinator = createHostWebRequestCoordinator({ directory, spacingScale: 0 });
-    const started = performance.now();
-    await expect(coordinator.acquire(request())).rejects.toMatchObject({ code: "coordination_unavailable" });
-    const elapsed = performance.now() - started;
-    // Bounded by the existing 2 s lock wait (plus scheduling slack), never by a longer gate timeout.
-    expect(elapsed).toBeGreaterThanOrEqual(1_500);
-    expect(elapsed).toBeLessThan(4_500);
-    await expect(lstat(join(directory, ".lock"))).rejects.toMatchObject({ code: "ENOENT" });
-    await holder.release();
+    try {
+      const started = performance.now();
+      const pending = operation === "inspect" ? coordinator.inspect() : coordinator.acquire(request());
+      await expect(pending).rejects.toMatchObject({ code: "coordination_unavailable" });
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(minimum);
+      expect(elapsed).toBeLessThan(maximum);
+      expect(await readdir(directory)).toEqual([WEB_CONTROL_MUTATION_GATE]);
+    } finally { await holder.release(); }
     const permit = await coordinator.acquire(request());
     await permit.complete({ status: "ok" });
   }, 20_000);
 
-  it("returns coordination_unavailable without queueing for a contended zero-budget local gate", async () => {
+  it("ends a contended local admission at the request deadline without leaving a waiter", async () => {
     const directory = await webDirectory();
     const entered = deferred(), release = deferred();
     const held = withOwnerLockMutationGate({ path: join(directory, WEB_CONTROL_MUTATION_GATE) }, "Test local holder", async () => {
@@ -138,12 +159,58 @@ describe("web request coordination lock with the mutation gate", () => {
     await entered.promise;
     const coordinator = createHostWebRequestCoordinator({ directory, spacingScale: 0, lockSeams: { gateBusyTimeoutMs: 0 } });
     try {
-      await expect(coordinator.acquire(request())).rejects.toMatchObject({ code: "coordination_unavailable" });
+      await expect(coordinator.acquire({ ...request(), deadlineMs: Date.now() + 300 })).rejects.toMatchObject({ code: "deadline_exceeded" });
       await expect(lstat(join(directory, ".lock"))).rejects.toMatchObject({ code: "ENOENT" });
     } finally { release.resolve(); await held; }
     // Expired-deadline rejection must leave no waiter or phantom lock behind.
     const permit = await coordinator.acquire(request());
     await permit.complete({ status: "ok" });
+  });
+
+  it("reports the caller's own abort reason while waiting for the lock", async () => {
+    const directory = await webDirectory();
+    const holder = await gateHolder(directory);
+    const coordinator = createHostWebRequestCoordinator({ directory, spacingScale: 0 });
+    const controller = new AbortController(), reason = new Error("caller stopped");
+    try {
+      const pending = coordinator.acquire({ ...request(), signal: controller.signal });
+      setTimeout(() => controller.abort(reason), 100);
+      // The lock's timer rejects with a standard AbortError; its polling checks rethrow the reason.
+      await expect(pending).rejects.toSatisfy((error: any) => error === reason || error.name === "AbortError");
+    } finally { await holder.release(); }
+  });
+
+  it("settles a lease if the caller cancelled after the state write but before lock release", async () => {
+    const directory = await webDirectory();
+    const abort = new AbortController();
+    const coordinator = createHostWebRequestCoordinator({
+      directory, lockSeams: { beforeRelease: () => { abort.abort(); return Promise.resolve(); } },
+    });
+    await expect(coordinator.acquire({ ...request(), signal: abort.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(await coordinator.inspect()).toMatchObject({ buckets: [{ backend: "codex", active: 0 }] });
+  });
+
+  it.each(["abort", "deadline"])("keeps the original %s after a failed post-write lease settlement", async (stop) => {
+    const directory = await webDirectory();
+    const controller = new AbortController();
+    const callerError = new Error("fixture cancellation");
+    const deadlineMs = Date.now() + 30_000;
+    let now = deadlineMs - 30_000;
+    let stopped = false;
+    const coordinator = createHostWebRequestCoordinator({ directory, now: () => now, lockSeams: {
+      beforeRelease: async () => {
+        if (stopped) return;
+        stopped = true;
+        // Force settlement to fail state validation after the admission write.
+        await writeFile(join(directory, "state.json"), "not valid state");
+        if (stop === "abort") controller.abort(callerError);
+        else now = deadlineMs;
+      },
+    } });
+    const pending = coordinator.acquire({ ...request(), signal: controller.signal, deadlineMs });
+    if (stop === "abort") await expect(pending).rejects.toBe(callerError);
+    else await expect(pending).rejects.toMatchObject({ code: "deadline_exceeded" });
+    await expect(coordinator.inspect()).rejects.toMatchObject({ code: "coordination_unavailable" });
   });
 
   it("retries a briefly busy gate inside the wait budget instead of failing", async () => {

@@ -36,6 +36,29 @@ describe("host web request coordinator", () => {
     const inspection = (await coordinator.inspect()) as { buckets: { backend: string }[] };
     expect(inspection.buckets.map((bucket) => bucket.backend)).toEqual(["searxng", "ollama", "parallel", "custom-provider", "constructor"]);
   });
+  it("admits up to two concurrent Parallel leases, preserving aggregate cooldown", async () => {
+    const { directory, coordinator } = await setup();
+    const sibling = createHostWebRequestCoordinator({ directory, spacingScale: 0 });
+    const req = () => ({ ...request(), kind: "parallel" as const, key: "parallel-fixture" });
+    const first = await coordinator.acquire(req());
+    const second = await sibling.acquire({ ...req(), deadlineMs: Date.now() + 1_000 });
+    const third = coordinator.acquire({ ...req(), deadlineMs: Date.now() + 500 });
+    await expect(third).rejects.toMatchObject({ code: "deadline_exceeded" });
+    expect(await coordinator.inspect()).toMatchObject({ buckets: [{ backend: "parallel", active: 2 }] });
+    await first.complete({ status: "rate_limited", retryAfterMs: 120_000 });
+    await second.complete({ status: "ok" });
+    await expect(sibling.acquire(req())).rejects.toMatchObject({ code: "rate_limited", retryAfterMs: expect.any(Number) });
+  });
+  it("keeps the previous two-second start spacing for Parallel", async () => {
+    const { directory } = await setup();
+    const now = Date.now();
+    const coordinator = createHostWebRequestCoordinator({ directory, now: () => now });
+    const permit = await coordinator.acquire({ kind: "parallel", key: "parallel-fixture", deadlineMs: now + 10_000 });
+    try {
+      const state = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+      expect(Object.values(state.buckets)).toEqual([expect.objectContaining({ nextAt: now + 2_000 })]);
+    } finally { await permit.complete({ status: "ok" }); }
+  });
   it("shares cooldowns and quota without persisting request content", async () => {
     const { directory, coordinator } = await setup();
     const permit = await coordinator.acquire(request());

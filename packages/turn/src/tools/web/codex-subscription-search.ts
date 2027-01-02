@@ -54,7 +54,7 @@ export async function inspectCodexSubscriptionSearch(options: { model?: string; 
  * Calls are serialized process-wide so one agent cannot fan out subscription
  * turns or cross-wire app-server notifications between requests.
  */
-export function searchCodexSubscription(query: string, options: { model?: string; signal?: AbortSignal; clientFactory?: typeof createCodexAppServerClient; coordinator?: any; language?: string; timeRange?: string; claimRequest?: () => void } = {}): any {
+export function searchCodexSubscription(query: string, options: { model?: string; signal?: AbortSignal; clientFactory?: typeof createCodexAppServerClient; coordinator?: any; language?: string; timeRange?: string; country?: string; claimRequest?: () => void } = {}): any {
   let executing = false;
   const pending = enqueue(async () => {
     executing = true;
@@ -301,8 +301,8 @@ async function runSearch(current: any, query: any, model: any, signal: any, pref
         mcp_servers: {},
       },
       developerInstructions: SEARCH_ONLY_INSTRUCTIONS + (
-        preferences.language || preferences.timeRange
-          ? ` Search preferences (keep query text unchanged): language=${JSON.stringify(preferences.language || "default")}; time range=${JSON.stringify(preferences.timeRange || "any")}. Use supported search filters; do not invent dates.` : ""
+        preferences.language || preferences.timeRange || preferences.country
+          ? ` Search preferences (advisory; keep quoted phrases and site operators): language=${JSON.stringify(preferences.language || "default")}; time range=${JSON.stringify(preferences.timeRange || "any")}; country=${JSON.stringify(preferences.country || "any")}. Prefer the requested region when supported; do not invent dates or infer a source's location.` : ""
       ),
       ephemeral: true,
       sessionStartSource: "startup",
@@ -340,12 +340,10 @@ async function runSearch(current: any, query: any, model: any, signal: any, pref
       throw new Error(`Codex search turn produced ${state.webSearchItems.length} web search items; expected exactly one.`);
     }
     const item = state.webSearchItems[0];
-    const actualQuery = typeof item.query === "string" && item.query.trim()
-      ? item.query.trim()
-      : String(query);
-    if (actualQuery !== String(query)) {
-      throw new Error("Codex changed the exact web search query.");
-    }
+    // The app-server may reformulate internally. Equality is not a policy
+    // boundary: number/type of tools, result URL validation, and the host
+    // domain gate remain independent. Do not echo model-supplied query text.
+    const queryRewritten = typeof item.query === "string" && Boolean(item.query.trim()) && item.query.trim() !== String(query);
     if (!Array.isArray(item.results) || item.results.some((row: any) => !row || typeof row.url !== "string" || !validResultUrl(row.url))) {
       throw new Error("Codex returned malformed structured search results.");
     }
@@ -354,7 +352,8 @@ async function runSearch(current: any, query: any, model: any, signal: any, pref
       ok: true,
       backend: "codex",
       results,
-      actualQuery,
+      actualQuery: String(query),
+      ...(queryRewritten ? { queryRewritten } : {}),
     };
   } finally {
     signal?.removeEventListener?.("abort", onAbort);
@@ -493,7 +492,6 @@ function publicReason(error: any) {
   if (/attempted unsupported item/iu.test(reason)) return "Codex attempted a non-search tool and the request was rejected.";
   if (/unsupported server request/iu.test(reason)) return "Codex requested an unsupported interaction and the request was rejected.";
   if (/produced .* web search items/iu.test(reason)) return "Codex did not produce exactly one structured web search result set.";
-  if (/changed the exact web search query/iu.test(reason)) return "Codex did not preserve the exact web search query.";
   return "Codex app-server is not ready for subscription web search.";
 }
 

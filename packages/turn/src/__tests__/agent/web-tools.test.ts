@@ -170,7 +170,8 @@ describe("WebSearch answer budget settlement", () => {
     expect(result.outcome.code).toBe("search_budget_exhausted");
     expect(result.text).toMatch(/ollama rate_limited \(retry in 20[34]s\)/u);
     expect(result.text).toContain("codex next dispatch refused");
-    expect(result.text).not.toMatch(/private-|sentinel|https?:/u);
+    expect(result.text).not.toMatch(/private-body|sentinel|https?:/u);
+    expect(JSON.parse(result.text).coverage.actualQueries).toEqual(["private-query"]);
     expect(result.outcome).toMatchObject({ requestsUsed: 1, dispatchesUsed: 2 });
   });
 
@@ -413,7 +414,6 @@ describe("WebSearch", () => {
   it.each([
     ["searxng", { backend: "searxng", endpoint: "http://127.0.0.1:8088" }],
     ["ollama", { backend: "ollama", ollama: { baseUrl: "http://127.0.0.1:11434" } }],
-    ["codex", { backend: "codex" }],
     ["startpage", { backend: "startpage" }],
     ["duckduckgo", { backend: "duckduckgo" }],
   ])("skips strict %s before dispatch when country targeting is unsupported", async (_backend: any, searchConfig: any) => {
@@ -1157,7 +1157,7 @@ describe("WebSearch", () => {
     expect(autoFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects irrelevant local results before using one exact Codex subscription search", async () => {
+  it("rejects out-of-domain local results before using one Codex subscription search", async () => {
     const fetchImpl: any = vi.fn(async () => new Response(JSON.stringify({
       results: [{
         title: "Los Angeles traffic",
@@ -1195,7 +1195,7 @@ describe("WebSearch", () => {
         backend: "codex",
         attemptedBackends: ["searxng", "codex"],
         actualQueries: [exactQuery],
-        failureMetadata: [{ backend: "searxng", code: "no_relevant_results" }],
+        failureMetadata: [{ backend: "searxng", code: "no_in_domain_results" }],
       },
     });
     expect(codexSearch).toHaveBeenCalledOnce();
@@ -1238,6 +1238,20 @@ describe("WebSearch", () => {
       outcome: { actualQueries: [actualQuery], requestsThisCall: 1 },
     });
     expect(JSON.parse(result.text).coverage.actualQueries).toEqual([actualQuery]);
+  });
+
+  it("retains Ollama ranked hits without relaxing the allowlist or either exclusion source", async () => {
+    const urls = ["https://guide.museum.example/library", "https://skip.museum.example./private", "https://omit.museum.example/page", "https://museum.example.lookalike.example/page"];
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ results: urls.map((url) => ({
+      url, title: "A visitor guide", content: "Hours and more information",
+    })) })));
+    const query = '"lithography lesson" OR "printing demo" -site:skip.museum.example';
+    const result = await performWebSearch({ query, domains: ["museum.example"], exclude_domains: ["omit.museum.example"] }, {
+      ctx: runtimeContext(), searchConfig: { backend: "ollama" }, fetchImpl,
+    });
+    expect(JSON.parse(result.text).results.map((entry: any) => entry.url)).toEqual([urls[0]]);
+    expect(result.outcome.actualQueries).toEqual([`${query} (site:museum.example)`]);
+    expect(fetchImpl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body: JSON.stringify({ query: `${query} (site:museum.example)`, max_results: 5 }) }));
   });
 
   it("keeps strict Codex mode strict and never calls local or keyless HTTP backends", async () => {
@@ -1323,7 +1337,7 @@ describe("WebSearch", () => {
     });
     const emptyPayload = JSON.parse(result.text);
     expect(emptyPayload).toMatchObject({ tool: "WebSearch", status: "ok", code: "no_results" });
-    expect(emptyPayload.summary).toMatch(/^No results from /u);
+    expect(emptyPayload.summary).toContain("searxng returned no results");
     expect(emptyPayload).not.toHaveProperty("results");
     expect(emptyPayload).not.toHaveProperty("next_actions");
   });
@@ -1363,7 +1377,7 @@ describe("WebSearch", () => {
       error: false,
       outcome: { status: "ok", code: "no_results", resultCount: 0 },
     });
-    expect(JSON.parse(result.text).summary).toMatch(/^No results from /u);
+    expect(JSON.parse(result.text).summary).toContain("duckduckgo returned no results; startpage returned no results");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -1531,6 +1545,31 @@ describe("WebSearch", () => {
     expect(result.text).toContain("captcha redirect");
     // Following the hop only fetches the block page, so it must not happen.
     expect(fetchImpl.mock.calls.every(([callUrl]: any) => !String(callUrl).includes("captcha-block"))).toBe(true);
+  });
+
+  it.each([false, true])("reports keyless process cooldown timing and warns on mixed failures (mixed=%s)", async (mixed) => {
+    const fetchImpl = vi.fn(async () => new Response("limited", { status: 429, headers: { "retry-after": "120" } }));
+    const ctx = runtimeContext();
+    await performWebSearch({ query: "lantern festival program" }, { ctx, fetchImpl, searchConfig: { backend: "keyless" } });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const searchConfig = { backend: mixed ? ["keyless", "codex"] : "keyless" };
+    const result = await performWebSearch({ query: "museum workshop schedule" }, {
+      ctx, fetchImpl, searchConfig, codexSearch: vi.fn(async () => ({ ok: false, backend: "codex", code: "quota_reserved" })),
+    });
+    const { code, status, summary, coverage } = JSON.parse(result.text);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(summary).toContain("Do not sleep or retry WebSearch");
+    expect(coverage.providerAttempts).toContainEqual(expect.objectContaining({ backend: "duckduckgo", disposition: "deferred_for_run", retryAfterMs: expect.any(Number), retryAt: expect.any(String) }));
+    expect(code).toBe(mixed ? "backend_unavailable" : "rate_limited");
+    expect(status).toBe(mixed ? "error" : "blocked");
+    if (mixed) {
+      expect(coverage).not.toHaveProperty("retryAt");
+      expect(coverage).not.toHaveProperty("retryAfterMs");
+      expect(summary).not.toContain("Provider retry after");
+    } else {
+      expect(coverage.retryAfterMs).toBeGreaterThan(0);
+      expect(coverage.retryAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+    }
   });
 
   it("names every failed backend and preserves the underlying fetch cause", async () => {

@@ -183,18 +183,17 @@ describe("Codex subscription search broker", () => {
     expect(fake.clients[0].close).toHaveBeenCalledOnce();
   });
 
-  it("fails closed if Codex changes the exact search query", async () => {
-    const fake = fakeFactory({ actualQuery: "rewritten query" });
-    const result = await searchCodexSubscription('site:example.com "exact phrase"', {
-      clientFactory: fake.factory as any,
+  it("accepts one rewritten structured search without echoing provider text as query metadata", async () => {
+    const fake = fakeFactory({ actualQuery: "untrusted rewrite sentinel" });
+    const query = 'site:example.com "lantern workshop"';
+    const result = await searchCodexSubscription(query, {
+      clientFactory: fake.factory as any, country: "GB",
     });
-
-    expect(result).toMatchObject({
-      ok: false,
-      backend: "codex",
-      message: "Codex subscription search unavailable: Codex did not preserve the exact web search query.",
-    });
-    expect(fake.clients[0].close).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok: true, backend: "codex", actualQuery: query, queryRewritten: true });
+    expect(JSON.stringify(result)).not.toContain("untrusted rewrite sentinel");
+    const requests = fake.clients[0].requests;
+    expect(requests.find((entry: any) => entry.method === "thread/start").params.developerInstructions).toContain('country="GB"');
+    expect(requests.filter((entry: any) => entry.method === "turn/start")).toHaveLength(1);
   });
 
   it("serializes concurrent searches through one process-shared client", async () => {

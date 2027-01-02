@@ -35,7 +35,10 @@ export async function searchLocalWeb(query: any, options: any): Promise<any> {
       try {
         assertLocalTarget(request.url, child); // before robots, host admission or claims
         await assertLocalRobots(request.url, child);
-        const { response, text } = await localRequest(request.url, { ...child, rejectRedirects: true }, request.init);
+        const { response, text } = await localRequest(request.url, {
+          ...child, rejectRedirects: true,
+          beforeDispatch: () => { beforeDispatch(); options.recordQueries([query]); },
+        }, request.init);
         if (!response.ok) throw Object.assign(new Error("Engine request failed."), { code: response.status >= 300 && response.status < 400 ? "access_challenge" : "provider_unavailable" });
         const results = parseLocalEngine(engine, text);
         return { engine: engine.name, code: results.length ? "ok" : "empty", results, ...(countryRegion ? { countryRegion } : {}) };

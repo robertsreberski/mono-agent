@@ -10,7 +10,8 @@ import { guardedSearch, canonicalizeSearchUrl, collapseWhitespace, cooldownBacke
 export { canonicalizeSearchUrl, __resetWebSearchThrottleForTests } from "./search-providers/shared.js";
 
 export { parseStartpageResults } from "./search-providers/startpage.js";
-import { boundWebSearchEntries } from "./web-search-output.js";
+import { acceptSearchResults, INVALID_SEARCH_DOMAINS, INVALID_SEARCH_OBJECTIVE, normalizeSearchDomains, normalizeSearchObjective, planSearchQueries, type SearchQueryPlan } from "./web-search-query.js";
+import { boundWebSearchEntries, sliceWellFormedCodePoints } from "./web-search-output.js";
 import { buildWebNextAction, formatActionableEnvelope, webStatusForCode } from "./web-actionable.js";
 import { normalizeSearchCountry, unsupportedCountryFilter } from "./web-search-country.js";
 import {
@@ -22,6 +23,11 @@ import {
   webSearchBudgetSnapshot,
 } from "./web-search-state.js";
 
+type WebSearchParameters = {
+  query: string; objective?: string; limit?: number; alternate_queries?: string[];
+  domains?: string[]; exclude_domains?: string[]; language?: string; country?: string; time_range?: string;
+};
+
 const RRF_K = 60;
 
 // Only bounded, sanitized attempt metadata survives between calls in a run.
@@ -31,7 +37,7 @@ const runProviderFailures = new WeakMap();
 /**
  * Compatibility wrapper for direct callers.
  */
-export async function webSearchToolImpl(params: { query: string; limit?: number; alternate_queries?: string[]; domains?: string[]; exclude_domains?: string[]; language?: string; country?: string; time_range?: string }, options: { ctx: import("../shared/tool-context.js").ToolContext; sandboxPolicy?: any; signal?: AbortSignal; coordinator?: any; searchConfig?: any; fetchImpl?: typeof fetch }): Promise<any> {
+export async function webSearchToolImpl(params: WebSearchParameters, options: { ctx: import("../shared/tool-context.js").ToolContext; sandboxPolicy?: any; signal?: AbortSignal; coordinator?: any; searchConfig?: any; fetchImpl?: typeof fetch }): Promise<any> {
   return (await performWebSearch(params, options)).text;
 }
 
@@ -40,7 +46,7 @@ export async function webSearchToolImpl(params: { query: string; limit?: number;
  * SearXNG endpoint, ChatGPT-subscription Codex search, and/or the keyless HTML fallback chain. Returns a structured
  * internal outcome for the Pi bridge.
  */
-export async function performWebSearch(params: { query: string; limit?: number; alternate_queries?: string[]; domains?: string[]; exclude_domains?: string[]; language?: string; country?: string; time_range?: string }, options: { ctx: import("../shared/tool-context.js").ToolContext; sandboxPolicy?: any; signal?: AbortSignal; coordinator?: any; searchConfig?: any; searchState?: any; fetchImpl?: typeof fetch; codexSearch?: typeof searchCodexSubscription }): Promise<any> {
+export async function performWebSearch(params: WebSearchParameters, options: { ctx: import("../shared/tool-context.js").ToolContext; sandboxPolicy?: any; signal?: AbortSignal; coordinator?: any; searchConfig?: any; searchState?: any; fetchImpl?: typeof fetch; codexSearch?: typeof searchCodexSubscription }): Promise<any> {
   const resolvedCtx = requireToolContext(options?.ctx);
   const resolvedOptions = { ...(options ?? {}), ctx: resolvedCtx };
   return await withWebDeadline(resolvedOptions.signal, 60_000, (signal: any) => performSearch(params, { ...resolvedOptions, signal }));
@@ -54,6 +60,7 @@ export async function performWebSearch(params: { query: string; limit?: number; 
 async function performSearch(
   {
     query,
+    objective: requestedObjective,
     limit = 5,
     alternate_queries = [],
     domains = [],
@@ -61,7 +68,7 @@ async function performSearch(
     language,
     country: requestedCountry,
     time_range,
-  }: { query: string; limit?: number; alternate_queries?: string[]; domains?: string[]; exclude_domains?: string[]; language?: string; country?: string; time_range?: string; },
+  }: WebSearchParameters,
   {
     sandboxPolicy,
     ctx,
@@ -80,15 +87,30 @@ async function performSearch(
   if (!normalizedQuery) {
     return searchFailure("Error: WebSearch query must not be empty.", "invalid_query", startedAt, searchState, callClaims.requests);
   }
+  const objective = normalizeSearchObjective(requestedObjective);
+  if (objective === null) {
+    return searchFailure(`Error: ${INVALID_SEARCH_OBJECTIVE}`, "invalid_objective", startedAt, searchState, callClaims.requests);
+  }
   const normalizedCountry = normalizeSearchCountry(requestedCountry);
   if (normalizedCountry.error) {
     return searchFailure(`Error: ${normalizedCountry.error}`, "invalid_country", startedAt, searchState, callClaims.requests);
   }
   const country = normalizedCountry.value;
   const max = clampInteger(limit, 1, 10, 5);
-  const explicitDomains = normalizeDomains(Array.isArray(domains) ? domains : []);
-  const includeDomains = normalizeDomains([...explicitDomains, ...querySiteDomains(normalizedQuery)]);
-  const excludeDomains = normalizeDomains(exclude_domains);
+  const explicitDomains = normalizeSearchDomains(domains);
+  const excludedDomains = normalizeSearchDomains(exclude_domains);
+  const initialQueries = uniqueStrings([normalizedQuery, ...alternate_queries], 4);
+  const queryPlan = explicitDomains && excludedDomains && planSearchQueries(initialQueries, explicitDomains, excludedDomains);
+  if (!queryPlan) {
+    return searchFailure(`Error: ${INVALID_SEARCH_DOMAINS}`, "invalid_domains", startedAt, searchState, callClaims.requests);
+  }
+  const { plans, excludeDomains, requestedDomains: includeDomains } = queryPlan;
+  if (!plans.some(({ domains, branches }) => domains?.length !== 0 && (domains?.length || branches.length))) {
+    const contradictory = plans.some(({ domains }) => domains?.length === 0);
+    return searchFailure(contradictory
+      ? "Error: The WebSearch domain restrictions exclude every host. Remove the conflicting site:, domains or exclude_domains entry."
+      : "Error: WebSearch requires a positive search term or a usable site restriction.", "invalid_query", startedAt, searchState, callClaims.requests);
+  }
   const domainsRequested = includeDomains.length > 0 || excludeDomains.length > 0;
   const config = normalizeSearchConfig(searchConfig);
   if ("error" in config) return searchFailure(
@@ -102,32 +124,42 @@ async function performSearch(
   const resolvedCtx = requireToolContext(ctx);
   const sandbox = resolvedCtx.sandbox ?? passthroughSandbox;
   const policy = resolveSandboxPolicy(resolvedCtx, sandboxPolicy);
-  // Operators, quotes, and site: constraints are never relaxed or rewritten by
-  // the host. Alternate queries are explicit model input, not host-generated
-  // substitutions for the user's exact primary query.
-  const initialQueries = uniqueStrings([normalizedQuery, ...alternate_queries], 4);
   const rankedLists: Array<Array<{title: string, url: string, snippet: string, backend: string}>> = [];
-  const providerFailures: any[] = [];
+  const providerNotes: any[] = [];
+  const answeredBackends = new Set<string>();
   const engineOutcomes: any[] = [];
   let partialEngines = false;
   let localStopped = false;
   const providersUsed = new Set<string>();
   const attemptedBackends = new Set<string>();
-  const actualQueries: any[] = [];
+  const actualQueries = new Set<string>();
+  let actualQueriesTruncated = false;
+  let queryRewritten = false;
+  const queryCoverage = () => ({ actualQueries: [...actualQueries],
+    ...(actualQueriesTruncated ? { actualQueriesTruncated } : {}), ...(queryRewritten ? { queryRewritten } : {}) });
+  const recordQueries = (queries: string[]) => {
+    for (const query of queries) {
+      const bounded = sliceWellFormedCodePoints(query, 1_000);
+      if (bounded !== query || (!actualQueries.has(bounded) && actualQueries.size >= 12)) actualQueriesTruncated = true;
+      if (actualQueries.size < 12) actualQueries.add(bounded);
+    }
+  };
   let attempts = 0;
-  let anyProviderSucceeded = false;
   let queueWaitMs = 0;
   let backendDurationMs = 0;
 
-  const runQuery = async (candidate: any, backend: any, stageSignal: AbortSignal | undefined = signal) => {
+  const runQuery = async (candidate: SearchQueryPlan, backend: string, stageSignal: AbortSignal | undefined = signal) => {
     attempts += 1;
     attemptedBackends.add(backend);
     return await searchOneQuery(
-      queryWithDomains(candidate, explicitDomains),
+      // An alternate inherits the primary query's inline scope; send it, so the
+      // engine does not spend the request on hosts the client then rejects.
+      queryWithDomains(candidate.raw, candidate.sites.some((site) => !site.excluded) ? explicitDomains : candidate.domains ?? []),
       {
         config: { ...config, backend },
         coordinator,
-        relevanceQuery: normalizedQuery, includeDomains, excludeDomains,
+        queryPlans: webSearchProviders.get(backend)?.batchesQueries ? plans : [candidate],
+        objective, includeDomains, excludeDomains, recordQueries,
         chained: Array.isArray(config.backend) && config.backend.length > 1,
         language,
         country,
@@ -140,7 +172,6 @@ async function performSearch(
         searchState,
         callClaims,
         maxResults: max,
-        queries: webSearchProviders.get(backend)?.batchesQueries ? initialQueries : undefined,
         sessionId: parallelSessionId(resolvedCtx, searchState),
       },
     );
@@ -150,7 +181,9 @@ async function performSearch(
     backendDurationMs += result.backendDurationMs || 0;
     // Chain failures are reported even when a later backend rescued the query,
     // so a silent degradation to the fallback is still visible in the outcome.
-    if (result.failures?.length) providerFailures.push(...result.failures);
+    providerNotes.push(...result.notes);
+    for (const note of result.notes) if (note.answered) answeredBackends.add(note.backend);
+    queryRewritten ||= result.queryRewritten === true || result.notes.some((note: any) => note.queryRewritten === true);
     if (result.backend === "local" && Array.isArray(result.engineOutcomes)) {
       engineOutcomes.push(...result.engineOutcomes.slice(0, 3));
       partialEngines ||= result.partial === true;
@@ -159,32 +192,11 @@ async function performSearch(
       // answered must never gate the chain or the remaining query variants.
       localStopped ||= result.ok === false && result.engineOutcomes.some((entry: any) => ["robots_denied", "robots_unavailable", "robots_crawl_delay", "access_challenge", "authentication_required", "rate_limited", "search_budget_exhausted", "network_denied"].includes(entry.code));
     }
-    if (result.ok) {
-      if (typeof result.actualQuery === "string" && result.actualQuery.trim()) {
-        actualQueries.push(result.actualQuery.trim());
-      }
-      const filtered = filterRelevantResults(
-        filterByDomains(result.results, includeDomains, excludeDomains),
-        normalizedQuery,
-      );
-      if (filtered.length > 0) {
-        anyProviderSucceeded = true;
-        providersUsed.add(result.backend);
-        rankedLists.push(filtered);
-        return true;
-      } else if (result.results.length === 0) {
-        anyProviderSucceeded = true;
-      } else {
-        providerFailures.push({
-          ok: false,
-          backend: result.backend,
-          message: `${result.backend} returned no relevant results.`,
-          retryable: false,
-          relevance: true,
-        });
-      }
-    } else if (!result.failures?.length) {
-      providerFailures.push(result);
+    if (result.ok && result.results.length) {
+      answeredBackends.add(result.backend);
+      providersUsed.add(result.backend);
+      rankedLists.push(result.results);
+      return true;
     }
     return false;
   };
@@ -194,8 +206,10 @@ async function performSearch(
   const eligibleBackends = Array.isArray(config.backend) ? config.backend : [config.backend];
   const disabledForCall = new Set();
   let merged = [];
-  for (let queryIndex = 0; queryIndex < initialQueries.length && merged.length === 0; queryIndex += 1) {
-    const candidate = initialQueries[queryIndex];
+  let winningQuery = normalizedQuery;
+  for (let queryIndex = 0; queryIndex < plans.length && merged.length === 0; queryIndex += 1) {
+    const candidate = plans[queryIndex]!;
+    if (candidate.domains?.length === 0) continue; // no host can satisfy this variant
     for (const backend of eligibleBackends) {
       if (signal?.aborted || disabledForCall.has(backend)) continue;
       // Subscription search remains exactly one turn per WebSearch call.
@@ -207,76 +221,83 @@ async function performSearch(
       const usable = recordResult(result);
       if (usable) {
         merged = mergeRankedResults(rankedLists, max);
+        winningQuery = candidate.raw;
         break;
       }
-      if (!result.ok && !result.relevance) disabledForCall.add(backend);
+      if (!result.ok && !result.notes.some((note: any) => note.answered)) disabledForCall.add(backend);
       // A stopped local provider only stops further local attempts (via
       // disabledForCall above); the chain still advances to the next
       // configured backend, and alternate queries still run against it. Only
       // run-wide terminal conditions stop the whole call.
-      if (providerFailures.some((entry: any) => ["coordination_unavailable", "search_budget_exhausted"].includes(entry.code))) break;
+      if (isTerminalSearchFailure(result)) break;
     }
-    if (providerFailures.some((entry: any) => ["coordination_unavailable", "search_budget_exhausted"].includes(entry.code))) break;
+    if (providerNotes.some(isTerminalSearchFailure)) break;
   }
+  const providerFailures = providerNotes.filter((entry) => !entry.answered);
+  const rateLimited = providerFailures.some((entry) => entry.rateLimited || entry.cooldown
+    || entry.code === "rate_limited" || entry.code === "cooldown");
   rememberRunProviderFailures(searchState, providerFailures);
   if (signal?.aborted) {
     return searchFailure("Error: WebSearch was aborted or exceeded its deadline.", signal.reason?.code === "deadline_exceeded" ? "deadline_exceeded" : "aborted", startedAt, searchState, callClaims.requests, {
       attempts,
+      ...queryCoverage(),
       retryable: false,
     });
   }
 
   if (providerFailures.some((r: any) => r.code === "coordination_unavailable")) {
-    return searchFailure("Error: Web request coordination is unavailable; no uncoordinated fallback was attempted.", "coordination_unavailable", startedAt, searchState, callClaims.requests, { attempts });
+    return searchFailure("Error: Web request coordination is unavailable; no uncoordinated fallback was attempted.", "coordination_unavailable", startedAt, searchState, callClaims.requests, {
+      attempts, ...queryCoverage(), attemptedBackends: [...attemptedBackends], providerAttempts: providerAttemptMetadata(providerNotes), rateLimited,
+    });
   }
   if (providerFailures.some((entry: any) => entry.code === "search_budget_exhausted")) {
     return searchFailure(searchBudgetExhaustionMessage(searchState, providerFailures), "search_budget_exhausted", startedAt, searchState, callClaims.requests, {
-      attempts,
+      attempts, ...queryCoverage(),
       ...(engineOutcomes.length ? { engineOutcomes: engineOutcomes.slice(0, 12) } : {}),
       backend: config.backend,
       attemptedBackends: [...attemptedBackends],
-      providerAttempts: providerAttemptMetadata(providerFailures),
+      providerAttempts: providerAttemptMetadata(providerNotes),
       retryInRun: false,
       nextAction: "use_available_evidence",
     });
   }
-  if (!anyProviderSucceeded || (merged.length === 0 && providerFailures.some((entry: any) => !entry.relevance))) {
-    // Four query variants against two backends produce the same handful of
-    // messages over and over; dedupe so the reason stays readable.
-    const reason = [...new Set(providerFailures.map((entry: any) => entry.message).filter(Boolean))].join("; ")
+  if (answeredBackends.size === 0) {
+    // Only a unanimous provider refusal should headline an entire chain.
+    // Otherwise keep the per-provider cause and avoid a universal cooldown.
+    const failures = sanitizeFailureMetadata(providerFailures);
+    const headlineCode = (code: string | undefined) => code === "cooldown" ? "rate_limited" : code;
+    const first = headlineCode(failures[0]?.code);
+    const unanimous = failures.every((entry) => headlineCode(entry.code) === first);
+    const code = !Array.isArray(config.backend) && config.backend !== "keyless"
+      ? headlineCode(providerFailures[0]?.code) ?? (first === "unavailable" ? "backend_unavailable" : first)
+      : unanimous && first !== "unavailable" ? first : "backend_unavailable";
+    const reason = [...new Set(providerFailures.map((entry) => entry.message || `${entry.backend}: ${sanitizeFailureMetadata([entry])[0]?.code}`))].join("; ")
       || "No search backend was available.";
-    const networkDenied = providerFailures.length > 0
-      && providerFailures.every((entry: any) => entry.message === "Network access denied by sandbox policy.");
-    const throttled = providerFailures.some((entry: any) => entry.rateLimited || entry.cooldown);
-    const terminalLocalCode = localStopped ? providerFailures.find((entry: any) => entry.backend === "local")?.code : undefined;
-    const strictProviderCode = !Array.isArray(config.backend)
-      ? providerFailures.find((entry: any) => typeof entry.code === "string")?.code
-      : undefined;
-    const retryAfterMs = shortestRetry(providerFailures);
-    const retryAt = earliestRetryAt(providerFailures);
-    return searchFailure(networkDenied
+    const retryAfterMs = code === "rate_limited" ? shortestRetry(providerFailures) : undefined;
+    const retryAt = code === "rate_limited" ? earliestRetryAt(providerFailures) : undefined;
+    return searchFailure(code === "network_denied"
       ? "Error: Network access denied by sandbox policy."
       : `Error: WebSearch failed: ${reason}`,
-    networkDenied ? "network_denied" : (throttled ? "rate_limited" : (terminalLocalCode || strictProviderCode || "backend_unavailable")), startedAt, searchState, callClaims.requests, {
-      attempts,
+    code ?? "backend_unavailable", startedAt, searchState, callClaims.requests, {
+      attempts, ...queryCoverage(),
       ...(engineOutcomes.length ? { engineOutcomes: engineOutcomes.slice(0, 12) } : {}),
       backend: config.backend,
-      retryable: providerFailures.some((entry: any) => entry.retryable),
-      rateLimited: throttled,
+      retryable: providerFailures.some((entry) => entry.retryable),
+      rateLimited,
       cooldownBackends: cooldownBackendNames(searchState),
       attemptedBackends: [...attemptedBackends],
-      failureMetadata: sanitizeFailureMetadata(providerFailures),
+      failureMetadata: failures,
       queueWaitMs, backendDurationMs,
-      cooldownSkipCount: providerFailures.filter((r: any) => r.cooldown).length,
-      quotaSkipCount: providerFailures.filter((r: any) => r.quotaSkipped).length,
+      cooldownSkipCount: providerFailures.filter((r) => r.cooldown).length,
+      quotaSkipCount: providerFailures.filter((r) => r.quotaSkipped).length,
       retryAfterMs,
       ...(retryAt === undefined ? {} : { retryAt: new Date(retryAt).toISOString() }),
       retryInRun: false,
       nextAction: "use_available_evidence",
-      providerAttempts: providerAttemptMetadata(providerFailures),
+      providerAttempts: providerAttemptMetadata(providerNotes),
       ...(country || domainsRequested ? {
         filterSupport: {
-          ...(country ? { country: providerFailures.length > 0 && providerFailures.every((entry: any) => entry.code === "unsupported_country_filter") ? "unsupported" : "not_applied" } : {}),
+          ...(country ? { country: failures.length > 0 && failures.every((entry) => entry.code === "unsupported_country_filter") ? "unsupported" : "not_applied" } : {}),
           ...(domainsRequested ? { domains: domainFilterMechanism(config.backend) } : {}),
         },
         requestedFilters: {
@@ -291,12 +312,18 @@ async function performSearch(
     });
   }
 
-  const backend = providersUsed.size === 1
-    ? [...providersUsed][0]
-    : providersUsed.size > 1 ? "mixed" : config.backend;
+  const answerBackends = providersUsed.size ? providersUsed : answeredBackends;
+  const answerNames = [...answerBackends];
+  const backend = answerNames.length === 1 ? answerNames[0]! : "mixed";
+  const reportedSupport = (filter: "language" | "country" | "timeRange", fallback: string) => {
+    const support = new Set(answerNames.map((name) => webSearchProviders.get(name)?.filterSupport[filter]));
+    return support.size === 1 ? [...support][0] ?? fallback : "provider_dependent";
+  };
+  const domainSupport = domainsRequested ? domainFilterMechanism(answerNames) : "not_requested";
   const bounded = boundWebSearchEntries(merged);
   const budget = webSearchBudgetSnapshot(searchState, callClaims.requests);
-  const retryInRun = !localStopped && searchState.requestsUsed < searchState.maxRequests;
+  const retryInRun = budget.requestsRemaining > 0 && budget.dispatchesRemaining > 0
+    && [...answeredBackends].some((name) => !(name === "local" && localStopped) && !deferredWebSearchProvider(searchState, name));
   const nextAction = bounded.resultCount > 0
     ? "fetch_existing_sources"
     : retryInRun ? "refine_query" : "use_available_evidence";
@@ -312,8 +339,9 @@ async function performSearch(
   const omittedCount = bounded.omittedCount;
   const truncatedFinal = bounded.truncated;
   const status = truncatedFinal || partialEngines ? "partial" : "ok";
-  const actualQueryList = uniqueStrings(actualQueries.length > 0 ? actualQueries : [normalizedQuery], 4);
-  const failureSummary = sanitizeFailureMetadata(providerFailures)
+  const failureMetadata = sanitizeFailureMetadata(providerNotes);
+  const providerAttempts = providerAttemptMetadata(providerNotes);
+  const failureSummary = failureMetadata
     .map((entry: { backend: string; code: any; }) => `${entry.backend}:${entry.code}`);
   const coverage = {
     resultCount: fittedEntries.length,
@@ -322,17 +350,18 @@ async function performSearch(
     ...(omittedCount > 0 ? { omittedResults: omittedCount } : {}),
     backend,
     attemptedBackends: [...attemptedBackends],
-    actualQueries: actualQueryList,
+    ...queryCoverage(),
+    providerAttempts,
     ...(failureSummary.length > 0 ? { failureSummary } : {}),
     providerFailureCount: providerFailures.length,
     fallbackUsed: attemptedBackends.size > 1,
-    rateLimited: providerFailures.some((entry: any) => entry.rateLimited || entry.cooldown),
+    rateLimited,
     cooldownBackends: cooldownBackendNames(searchState),
     filterSupport: {
-      language: language ? (webSearchProviders.get(backend as string)?.filterSupport.language ?? "advisory") : "not_requested",
-      country: country ? (webSearchProviders.get(backend as string)?.filterSupport.country ?? "provider_dependent") : "not_requested",
-      timeRange: time_range ? (webSearchProviders.get(backend as string)?.filterSupport.timeRange ?? "provider") : "not_requested",
-      domains: domainsRequested ? domainFilterMechanism(backend) : "not_requested",
+      language: language ? reportedSupport("language", "advisory") : "not_requested",
+      country: country ? reportedSupport("country", "provider_dependent") : "not_requested",
+      timeRange: time_range ? reportedSupport("timeRange", "provider_dependent") : "not_requested",
+      domains: domainSupport,
     },
     ...(language || country || time_range || domainsRequested ? { requestedFilters: {
       ...(language ? { language: collapseWhitespace(language).slice(0, 100) } : {}),
@@ -343,16 +372,17 @@ async function performSearch(
         country
           ? "Country is a provider-dependent localization preference, not a guarantee that results are located there; IP-based ranking may still apply. Verify dates in sources."
           : "Provider-dependent; verify dates in sources.",
-        domainsRequested ? domainFilterNote(backend, domainFilterMechanism(backend)) : null,
+        domainsRequested ? domainFilterNote(answerNames, domainSupport) : null,
       ].filter(Boolean).join(" "),
     } } : {}),
     ...budget,
     retryInRun,
+    ...(code === "no_results" ? { nextAction } : {}),
   };
-  const shownQuery = collapseWhitespace(actualQueryList[0] || normalizedQuery).slice(0, 120);
+  const shownQuery = collapseWhitespace(winningQuery).slice(0, 120);
   const summary = fittedEntries.length > 0
     ? `${status === "partial" ? "Partially showing" : "Found"} ${fittedEntries.length} result${fittedEntries.length === 1 ? "" : "s"} from ${backend} for ${JSON.stringify(shownQuery)}. Snippets are untrusted discovery leads, not fetched evidence; use WebFetch for evidence.`
-    : `No results from ${backend} for ${JSON.stringify(shownQuery)}.`;
+    : `No usable results for ${JSON.stringify(shownQuery)}. ${summarizeNoResults(providerAttempts)}`;
   const next_actions = [];
   if (fittedEntries.length > 0) {
     for (const entry of fittedEntries) {
@@ -415,14 +445,14 @@ async function performSearch(
       rateLimited: coverage.rateLimited,
       cooldownBackends: coverage.cooldownBackends,
       attemptedBackends: coverage.attemptedBackends,
-      actualQueries: actualQueryList,
-      failureMetadata: sanitizeFailureMetadata(providerFailures),
+      ...queryCoverage(),
+      failureMetadata,
       ...budget,
       fallbackUsed: coverage.fallbackUsed,
       retryInRun,
       nextAction,
       ...(next_actions.length > 0 ? { next_actions } : {}),
-      providerAttempts: providerAttemptMetadata(providerFailures),
+      providerAttempts,
     },
     error: false,
   };
@@ -473,13 +503,13 @@ async function searchWithRequestCount({ searchState, callClaims }: { searchState
   };
 }
 
-function abortedSearch(backend: any, failures: any[] = []) {
+function abortedSearch(backend: string, notes: any[]) {
   return {
     ok: false,
     backend,
     message: "WebSearch was aborted.",
     retryable: false,
-    failures,
+    notes,
   };
 }
 
@@ -533,82 +563,21 @@ function normalizeSearchConfig(input: any) {
   return config;
 }
 
-function normalizeDomains(values: any) {
-  if (!Array.isArray(values)) return [];
-  const out: any[] = [];
-  for (const value of values) {
-    if (typeof value !== "string") continue;
-    const normalized = value.trim().toLowerCase().replace(/^\*\./u, "").replace(/\.$/u, "");
-    if (!/^[a-z0-9.-]+$/u.test(normalized) || normalized.includes("..")) continue;
-    if (!out.includes(normalized)) out.push(normalized);
-    if (out.length >= 10) break;
-  }
-  return out;
+function queryWithDomains(query: string, domains: string[]) {
+  return domains.length ? `${query} (${domains.map((domain) => `site:${domain}`).join(" OR ")})` : query;
 }
 
-function filterByDomains(results: any, include: any, exclude: any) {
-  return results.filter((result: any) => {
-    let host;
-    try { host = new URL(result.url).hostname.toLowerCase(); } catch { return false; }
-    if (exclude.some((domain: any) => domainMatches(host, domain))) return false;
-    return include.length === 0 || include.some((domain: any) => domainMatches(host, domain));
-  });
+function isTerminalSearchFailure(entry: { code?: string }) {
+  return entry.code === "coordination_unavailable" || entry.code === "search_budget_exhausted";
 }
 
-const RELEVANCE_STOP_WORDS = new Set([
-  "about", "after", "before", "best", "find", "from", "into", "latest",
-  "near", "news", "that", "the", "their", "this", "time", "what", "when",
-  "where", "which", "with", "your",
-]);
-
-function filterRelevantResults(results: any, query: any) {
-  const phrases = [...String(query).matchAll(/"([^"]{2,})"/gu)]
-    .map((match: RegExpExecArray) => comparableText(match[1]))
-    .filter(Boolean);
-  const terms = uniqueStrings(
-    comparableText(String(query)
-      .replace(/"[^"]*"/gu, " ")
-      .replace(/\bsite:\S+/giu, " "))
-      .split(" ")
-      .filter((term: string) => term.length >= 3 && !RELEVANCE_STOP_WORDS.has(term)),
-    20,
-  );
-  if (phrases.length === 0 && terms.length === 0) return results;
-  const requiredTerms = Math.min(terms.length, terms.length >= 3 ? 2 : 1);
-  return results.filter((result: any) => {
-    const haystack = comparableText(`${result.title} ${result.snippet} ${result.url}`);
-    if (phrases.some((phrase: string) => !haystack.includes(phrase))) return false;
-    if (requiredTerms === 0) return true;
-    let matches = 0;
-    for (const term of terms) {
-      if (haystack.includes(term)) matches += 1;
-      if (matches >= requiredTerms) return true;
-    }
-    return false;
-  });
-}
-
-function comparableText(value: any) {
-  return String(value || "")
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-function domainMatches(host: any, domain: any) {
-  return host === domain || host.endsWith(`.${domain}`);
-}
-
-function queryWithDomains(query: any, domains: any) {
-  if (domains.length === 0) return query;
-  return `${query} (${domains.map((domain: any) => `site:${domain}`).join(" OR ")})`;
-}
-
-function querySiteDomains(query: any) {
-  return [...String(query).matchAll(/\bsite:([a-z0-9.-]+)(?:\/\S*)?/giu)]
-    .map((match: RegExpExecArray) => match[1]);
+function summarizeNoResults(attempts: ReturnType<typeof providerAttemptMetadata>) {
+  return attempts.map(({ backend, code }) => {
+    if (code === "no_in_domain_results") return `${backend} returned no results within the requested domains`;
+    if (code === "no_relevant_results") return `${backend} returned no keyword matches`;
+    if (code === "no_results") return `${backend} returned no results`;
+    return `${backend}: ${code}`;
+  }).join("; ") + ".";
 }
 
 // Domain constraints travel as site: operators in the query text; the
@@ -631,10 +600,10 @@ function domainFilterMechanism(backend: any) {
 function domainFilterNote(backend: any, mechanism: any) {
   const target = Array.isArray(backend) ? backend.join(", ") : String(backend);
   if (mechanism === "operator") {
-    return `Domain constraints travel as site: operators in the query text, which ${target} honours server-side; results are additionally filtered client-side by domain.`;
+    return `Include domains are passed as site: operators where supported by ${target}; inclusion and exclusion are enforced client-side by domain.`;
   }
   if (mechanism === "unverified") {
-    return `Domain support is unverified for ${target}: site: operators travel in the query text and results are enforced client-side by domain filtering.`;
+    return `Domain support is unverified for ${target}: host restrictions are enforced client-side even when site: operators are ignored.`;
   }
   return "Domain constraints are enforced client-side by domain filtering; provider-side handling is provider-dependent.";
 }
@@ -644,11 +613,9 @@ function sanitizeFailureMetadata(failures: any) {
   const metadata = [];
   for (const failureEntry of failures) {
     const backend = collapseWhitespace(failureEntry?.backend).slice(0, 40) || "unknown";
-    const code = ["quota_reserved", "quota_unavailable", "coordination_unavailable", "search_budget_exhausted", "auth_failed", "invalid_response", "endpoint_not_supported", "timeout", "provider_unavailable", "access_challenge", "unsupported_country_filter"].includes(failureEntry?.code) ? failureEntry.code : failureEntry?.relevance
-      ? "no_relevant_results"
-      : failureEntry?.rateLimited ? "rate_limited"
+    const code = ["no_results", "no_in_domain_results", "no_relevant_results", "robots_denied", "robots_unavailable", "robots_crawl_delay", "authentication_required", "deadline_exceeded", "invalid_parallel_config", "invalid_query", "response_too_large", "auth_missing", "quota_reserved", "quota_unavailable", "coordination_unavailable", "search_budget_exhausted", "auth_failed", "invalid_response", "endpoint_not_supported", "timeout", "provider_unavailable", "access_challenge", "unsupported_country_filter"].includes(failureEntry?.code) ? failureEntry.code : failureEntry?.rateLimited || failureEntry?.code === "rate_limited" ? "rate_limited"
         : failureEntry?.cooldown ? "cooldown"
-          : failureEntry?.message === "Network access denied by sandbox policy."
+          : (failureEntry?.code === "network_denied" || failureEntry?.message === "Network access denied by sandbox policy.")
             ? "network_denied"
             : "unavailable";
     const key = `${backend}:${code}`;
@@ -664,13 +631,11 @@ function providerAttemptMetadata(failures: any) {
   return sanitizeFailureMetadata(failures).slice(0, 12).map((entry: { backend: string; code: any; }) => {
     const source = failures.find((failureEntry: any) => collapseWhitespace(failureEntry?.backend).slice(0, 40) === entry.backend
       && sanitizeFailureMetadata([failureEntry])[0]?.code === entry.code);
-    const retryAtMs = Number.isFinite(source?.retryAtMs)
-      ? source.retryAtMs
-      : Number.isFinite(source?.retryAfterMs) ? Date.now() + source.retryAfterMs : undefined;
+    const retryAtMs = source ? earliestRetryAt([source]) : undefined;
     return {
       backend: entry.backend,
       code: entry.code,
-      disposition: source?.cooldown || source?.rateLimited ? "deferred_for_run" : "advanced",
+      disposition: source?.answered ? "answered" : source?.cooldown || source?.rateLimited ? "deferred_for_run" : "advanced",
       requests: Number.isSafeInteger(source?.requestsConsumed)
         ? source.requestsConsumed
         : source?.cooldown || source?.quotaSkipped || source?.preflightSkipped ? 0 : 1,
@@ -763,11 +728,12 @@ function searchFailure(text: any, code: any, startedAt: any, searchState: any, r
   const status = webStatusForCode(code);
   const retryAfterMs = extra.retryAfterMs;
   const retryAt = extra.retryAt;
+  const cooldownGuidance = "Do not sleep or retry WebSearch to wait out this cooldown in this run. Fetch already returned URLs, or answer from available evidence and state the limitation.";
   const guidance = code === "rate_limited"
-    ? `Provider retry${Number.isFinite(retryAfterMs) ? ` after ${Math.ceil(retryAfterMs / 1000)} seconds` : " time is unknown"}${retryAt ? `, at ${retryAt}` : ""}. Do not sleep or retry WebSearch to wait out this cooldown in this run. Fetch already returned URLs, or answer from available evidence and state the limitation.`
+    ? `Provider retry${Number.isFinite(retryAfterMs) ? ` after ${Math.ceil(retryAfterMs / 1000)} seconds` : " time is unknown"}${retryAt ? `, at ${retryAt}` : ""}. ${cooldownGuidance}`
     : code === "search_budget_exhausted"
       ? "Do not retry WebSearch in this run. Fetch already returned URLs, or answer from available evidence and state the limitation."
-      : "";
+      : extra.rateLimited ? `At least one provider is cooling down; see provider attempts for details. ${cooldownGuidance}` : "";
   const completeText = guidance
     ? `${text}\n${guidance}\nSearch requests used: ${budget.requestsUsed}/${budget.maxRequestsPerRun}.`
     : text;
@@ -781,6 +747,9 @@ function searchFailure(text: any, code: any, startedAt: any, searchState: any, r
       ...budget,
       retryInRun: extra.retryInRun ?? false,
       ...(extra.attemptedBackends === undefined ? {} : { attemptedBackends: extra.attemptedBackends }),
+      ...(extra.actualQueries === undefined ? {} : { actualQueries: extra.actualQueries }),
+      ...(extra.actualQueriesTruncated ? { actualQueriesTruncated: true } : {}),
+      ...(extra.queryRewritten ? { queryRewritten: true } : {}),
       ...(extra.providerAttempts === undefined ? {} : { providerAttempts: extra.providerAttempts }),
       ...(extra.failureMetadata === undefined ? {} : {
         failureSummary: extra.failureMetadata.map((entry: any) => `${entry.backend}:${entry.code}`),
@@ -814,71 +783,62 @@ function shortestRetry(failures: any) {
   return waits.length ? Math.min(...waits) : undefined;
 }
 
-async function searchOneQuery(query: any, options: any) {
-  const failures = [];
-  let emptySuccess;
-  const names = expandSearchProvider(options.config.backend);
-  for (const name of names) {
-    if (options.signal?.aborted) return abortedSearch(name, failures);
+async function searchOneQuery(query: string, options: any) {
+  const notes: any[] = [];
+  let emptyAnswer;
+  let coordinationWaitMs = 0;
+  let backendDurationMs = 0;
+  const finish = (result: any) => ({ ...result, notes, coordinationWaitMs, backendDurationMs });
+  for (const name of expandSearchProvider(options.config.backend)) {
+    if (options.signal?.aborted) return finish(abortedSearch(name, notes));
     const provider = webSearchProviders.get(name)!;
-    // Capability refusal is deterministic: cooldown expiry or configuration
-    // cannot make an unsupported country request dispatchable. Keep it after
-    // abort (cancellation has priority), but before cooldown, eligibility,
-    // admission, and budget so it has no remote or shared-state side effects.
-    // Provider preflight remains for dynamic support such as DDG's region map.
+    // Deterministic capability refusal takes precedence over cooldown and
+    // admission, without touching shared state or claiming a request.
     const preflight = options.country && provider.filterSupport.country === "unsupported"
       ? unsupportedCountryFilter(name)
       : provider.preflight?.(options);
     if (preflight) {
-      const result = { ok: false, backend: name, ...preflight };
-      if (names.length === 1) return { ...result, failures };
-      failures.push(result);
+      notes.push({ ok: false, backend: name, ...preflight, requestsConsumed: 0 });
       continue;
     }
     const deferred = deferredResult(options.searchState, name);
-    if (deferred) {
-      failures.push(deferred);
-      continue;
-    }
+    if (deferred) { notes.push(deferred); continue; }
     if (!provider.eligibility(options.config)) {
-      failures.push({ ok: false, backend: name, code: "backend_unavailable", message: `${name} requirements are not satisfied.`, retryable: false });
+      notes.push({ ok: false, backend: name, code: "backend_unavailable", message: `${name} requirements are not satisfied.`, retryable: false, requestsConsumed: 0 });
       continue;
     }
+    const accept = (result: any) => {
+      if (!result.ok) return result;
+      const filtered = acceptSearchResults(result.results, options.queryPlans, options.excludeDomains, provider.relevance);
+      if (!filtered.results.length && result.engineOutcomes?.some((entry: any) => entry.code === "search_budget_exhausted")) {
+        return { ...result, ok: false, code: "search_budget_exhausted", message: "WebSearch request budget exhausted without useful results.", retryable: false };
+      }
+      return { ...result, results: filtered.results, code: filtered.code };
+    };
     let result;
     if (provider.ownsRequests === true) {
-      // Composite adapters gate the actual child URL before each admission.
-      // An aggregate .some(denied) check would wrongly deny partial allowlists.
-      result = await searchWithRequestCount(options, async () => {
-        const value = await provider.search(query, options);
-        if (value.ok && value.engineOutcomes?.some((entry: any) => entry.code === "search_budget_exhausted")
-          && !filterRelevantResults(filterByDomains(value.results, options.includeDomains, options.excludeDomains), options.relevanceQuery).length) {
-          return { ...value, ok: false, code: "search_budget_exhausted", message: "WebSearch request budget exhausted without useful results.", retryable: false };
-        }
-        return value;
-      });
+      // Composite adapters gate the actual child URL before every admission.
+      // Apply acceptance inside the settlement to preserve its budget rule.
+      result = await searchWithRequestCount(options, async () => accept(await provider.search(query, options)));
+    } else if (provider.networkTargets(options.config).some((url: string) => !options.sandbox.networkAllowsUrl(options.policy, url))) {
+      result = { ok: false, backend: name, message: "Network access denied by sandbox policy.", retryable: false, requestsConsumed: 0 };
     } else {
       const admission = provider.admission(options.config);
-      if (provider.networkTargets(options.config).some((url: string) => !options.sandbox.networkAllowsUrl(options.policy, url))) {
-        result = { ok: false, backend: name, message: "Network access denied by sandbox policy.", retryable: false };
-      } else {
-        result = await searchWithRequestCount(options, () => guardedSearch(admission.kind, admission.key,
-          { ...options, admission }, () => provider.search(query, options)));
-      }
+      result = accept(await searchWithRequestCount(options, () => guardedSearch(admission.kind, admission.key,
+        { ...options, admission }, () => provider.search(query, options))));
     }
+    coordinationWaitMs += result.coordinationWaitMs || 0;
+    backendDurationMs += result.backendDurationMs || 0;
     rememberProviderDeferral(result, options.searchState);
-    // Strict names preserve provider errors and raw results for the outer gate.
-    if (names.length === 1) return { ...result, failures };
+    if (result.ok && result.results.length) return finish(result);
     if (result.ok) {
-      if (!result.results.length) { emptySuccess ??= result; continue; }
-      const usable = filterRelevantResults(filterByDomains(result.results, options.includeDomains, options.excludeDomains), options.relevanceQuery);
-      if (usable.length) return { ...result, results: usable, failures };
-      failures.push({ backend: name, message: `${name} returned no relevant results.`, relevance: true });
+      const { backend, code, requestsConsumed, queryRewritten } = result;
+      notes.push({ backend, code, requestsConsumed, queryRewritten, answered: true });
+      emptyAnswer ??= result;
     } else {
-      failures.push(result);
-      if (["coordination_unavailable", "search_budget_exhausted"].includes(result.code)) return { ...result, failures };
+      notes.push(result);
+      if (isTerminalSearchFailure(result)) return finish(result);
     }
   }
-  return emptySuccess ? { ...emptySuccess, failures } : {
-    ...(failures.at(-1) ?? { ok: false, backend: options.config.backend, message: "No configured search backend.", retryable: false }), failures,
-  };
+  return finish(emptyAnswer ?? notes.at(-1) ?? { ok: false, backend: options.config.backend });
 }

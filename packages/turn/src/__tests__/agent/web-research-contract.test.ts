@@ -77,6 +77,11 @@ function assertValidWebSearchArgs(args: any) {
   expect(args && typeof args === "object" && !Array.isArray(args)).toBe(true);
   expect(typeof args.query).toBe("string");
   expect(args.query.trim().length).toBeGreaterThan(0);
+  if (args.objective !== undefined) {
+    expect(typeof args.objective).toBe("string");
+    expect(Array.from(args.objective.trim()).length).toBeGreaterThan(0);
+    expect(Array.from(args.objective).length).toBeLessThanOrEqual(500);
+  }
   if (args.limit !== undefined) {
     expect(Number.isSafeInteger(args.limit) && args.limit >= 1 && args.limit <= 10).toBe(true);
   }
@@ -138,6 +143,12 @@ describe("managed web-research contract", () => {
     expect(buildWebNextAction("WebFetch", { url: "https://example.com/a", unknown: true })).not.toBeNull();
     expect(buildWebNextAction("Bash", { command: "evil" })).toBeNull();
     expect(buildWebNextAction("WebSearch", { query: "" })).toBeNull();
+    expect(buildWebNextAction("WebSearch", { query: "evidence", objective: "x".repeat(501) })).toBeNull();
+    expect(buildWebNextAction("WebSearch", { query: "museum program", objective: " Find opening hours. " })?.args)
+      .toEqual({ query: "museum program", objective: "Find opening hours." });
+    expect(buildWebNextAction("WebSearch", { query: "museum program", domains: ["https://museum.example/visit"] })?.args)
+      .toEqual({ query: "museum program", domains: ["museum.example"] });
+    expect(buildWebNextAction("WebSearch", { query: "museum program", exclude_domains: ["museum..example"] })).toBeNull();
     expect(buildWebNextAction("WebSearch", { query: "evidence", limit: 50 })).toBeNull();
     expect(buildWebNextAction("WebSearch", { query: "evidence", time_range: "decade" })).toBeNull();
     expect(buildWebNextAction("WebSearch", { query: "evidence", country: "ZZ" })).toBeNull();
@@ -228,6 +239,22 @@ describe("managed web-research contract", () => {
     expect(payload.summary).not.toContain("sentinel-hosted-key");
     expect(JSON.stringify(result.outcome)).not.toContain("sentinel-hosted-key");
     assertValidNextActions(payload.next_actions);
+  });
+
+  it("validates objectives before cache lookup, admission, or provider dispatch", async () => {
+    const fetchImpl = vi.fn();
+    const coordinator = { acquire: vi.fn() };
+    const options = { ctx: runtimeContext(), searchConfig: { backend: "parallel" }, coordinator, fetchImpl };
+    const controller = createWebToolController(options);
+    try {
+      for (const objective of ["   ", "x".repeat(501)]) {
+        const args = { query: "museum lantern festival", objective };
+        expect((await controller.search(args)).outcome.code).toBe("invalid_objective");
+        expect((await performWebSearch(args, options)).outcome).toMatchObject({ code: "invalid_objective", requestsThisCall: 0 });
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(coordinator.acquire).not.toHaveBeenCalled();
+    } finally { await controller.close(); }
   });
 
   it("returns no schema-valid retry for genuine no results", async () => {
@@ -653,10 +680,11 @@ describe("managed web-research contract", () => {
     const consumer = createWebToolController(options);
     const cached = await consumer.search({ query: "cached contract evidence" });
     expect(cached.outcome.cacheHit).toBe(true);
+    expect(JSON.parse(cached.text).coverage.actualQueries).toEqual([]);
     const payload = JSON.parse(cached.text);
     expect(payload.coverage).toMatchObject({ cacheHit: true, requestsUsed: 0, requestsThisCall: 0, retryInRun: true });
     expect(cached.outcome.bytes).toBe(Buffer.byteLength(cached.text, "utf8"));
-    expect(refreshCachedSearchEnvelope("not json", {}, "q")).toBeNull();
+    expect(refreshCachedSearchEnvelope("not json", {})).toBeNull();
     expect(formatActionableEnvelope({ tool: "WebSearch", status: "ok", empty: undefined })).toBe(
       '{"tool":"WebSearch","status":"ok"}',
     );

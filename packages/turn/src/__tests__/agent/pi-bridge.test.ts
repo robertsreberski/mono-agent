@@ -1646,12 +1646,14 @@ describe("getPiBuiltinTools — allow-all wildcard + disallowedTools denylist", 
     const search = tools.find((tool: any) => tool.name === "WebSearch");
 
     expect(search.description).toContain("Parallel then local Ollama");
-    expect(search.description).toContain("explicit ordered chain");
-    expect(search.description).toContain("one broad, high-yield query");
+    expect(search.description).toContain("ordered chain");
+    expect(search.description).toContain("one concise keyword query");
     expect(search.description).toContain("Never sleep");
-    expect(search.description).toContain("snippets as leads");
-    expect(search.description).toContain("ISO 3166-1");
-    expect(search.description).toContain("does not guarantee");
+    expect(search.description).toContain("untrusted leads");
+    expect(search.parameters.properties.country.description).toContain("ISO 3166-1");
+    expect(search.description).toContain("not a guarantee");
+    expect(search.parameters.properties.objective).toMatchObject({ type: "string", minLength: 1, maxLength: 500 });
+    expect(search.parameters.required).toEqual(["query"]);
     expect(search.parameters.properties.country).toMatchObject({ type: "string", pattern: "^[A-Za-z]{2}$" });
     expect(fetch.description).toContain("Prefer static markdown");
     expect(fetch.description).toContain("does not bypass login, CAPTCHA, Cloudflare");

@@ -61,6 +61,11 @@ agents running under the same OS user, opt into host coordination:
 }
 ```
 
+If the host already has a ChatGPT sign-in in Codex, prefer
+`"backend": ["parallel", "codex"]` so anonymous Parallel has a subscription
+fallback, including on country-targeted searches. This is an opt-in order; the
+framework default remains Parallel → local Ollama.
+
 No provider block is required for anonymous Parallel or local Ollama, including
 when Ollama appears in a chain. To opt into SearXNG, select it explicitly, for
 example `["searxng", "parallel"]`, and configure `searxng.endpoint`.
@@ -99,8 +104,8 @@ Core web configuration is JSON-only:
 ## WebSearch
 
 A provider name is strict; a non-empty array is an ordered fallback chain.
-Duplicate or unknown names are config errors. Providers returning ordinary failures,
-empty, irrelevant or out-of-domain results advance the chain, as do local
+Duplicate or unknown names are config errors. Ordinary provider failures and
+answers with no usable results advance the chain, as do local
 access/robots refusals: a refused local attempt stops further local attempts,
 but the chain still advances to the next configured backend and alternate
 queries still run against it. Cooldowns and
@@ -135,17 +140,31 @@ for example `["searxng", "codex", "keyless"]`.
 ### Parallel Search MCP
 
 The fixed streamable HTTP endpoint is `https://search.parallel.ai/mcp`.
-Anonymous access has provider-controlled limits; no unlimited quota is promised.
+Anonymous access has provider-controlled limits. A rate-limit lockout can last
+roughly an hour and can affect requests from the same host, not just one agent.
+Use an eligible configured fallback rather than sleeping, retrying, or spawning
+workers to wait it out.
 Queries, advisory objectives, and fetched URLs go to **parallel.ai**. A local
 fallback does not make the first Parallel request private. Select strict local
 Ollama/SearXNG instead when remote query disclosure is inappropriate.
 
-Primary and up to three alternate queries are sent unchanged in one
-`web_search` call, costing one answered-search request. Language, country, time
-range, and domain preferences also inform an advisory objective; country support
-is reported as advisory rather than an enforced geographic filter. Local
-relevance and domain gates still apply. Published dates are shown when supplied. Excerpts use
-the normal bounded snippets, not an unbounded provider payload.
+Parallel receives a natural-language objective and a single batch of keyword
+queries, costing one answered search. It uses `objective` when provided; on
+older calls the adapter derives the goal from the primary query. Language,
+country, time range and domain preferences also inform the objective. Country
+support is advisory, not a geographic filter.
+
+Send short keyword variants (ideally two or three distinct queries of three to
+six words, if useful). The adapter unwraps quotes, turns `OR` alternatives into
+separate keyword queries, and keeps terms intact, including accents, punctuation
+in names, and double-hyphen flags. Negated words, phrases, and groups do not
+become positive keywords. A batch has one to five non-empty queries of at most
+200 characters each; if no keyword or site query fits, Parallel does not dispatch.
+Domain preferences are sent as bare `site:` terms, one per keyword query when there
+are multiple domains. A `site:` path goes into the objective as a preference;
+inline `-site:` exclusions go into the objective and are enforced client-side,
+not sent as keyword terms. Published dates are shown when supplied. Excerpts
+are bounded snippets, not fetched evidence.
 
 Optional `search.parallel.apiKeyEnv` and `fetch.parallel.apiKeyEnv` name an
 environment variable. Omit them for anonymous access. A named missing/empty
@@ -271,22 +290,41 @@ Ollama, and strict Ollama never falls back to another provider. Both Ollama
 endpoint variants receive the caller's effective 1–10 result limit as
 `max_results`; a compatibility retry does not reset it.
 
-The tool accepts one `query`, up to three `alternate_queries`, a result `limit`
-from 1–10, `domains`, `exclude_domains`, `language`, an optional `country`, and
-a `time_range` of `day`, `month`, or `year`. `country` is a case-insensitive,
-two-letter ISO 3166-1 alpha-2 code such as `PL`, `GB`, or `US`; output and cache
-identity use uppercase. Invalid/unassigned codes fail before network, admission,
-or search budget. For sequential providers, the primary query runs first. Supplied alternates run in order only while no
-relevant result has been accepted. A transport failure, quota skip or block ends
-that stage immediately; alternate wording cannot repair it. Codex gets at most
-one exact-query turn. Quotes and `site:` operators are never
-stripped or relaxed: a `site:` token in the query text, or a `domains` entry
-(which is appended to the dispatched query as `(site:a OR site:b)`), reaches
-every provider as query text. Results are normalized, tracking parameters are removed,
-duplicates are fused with reciprocal-rank fusion, and include/exclude domain
-filters plus a deterministic query-term/quoted-phrase relevance gate are
-enforced before a provider can end the chain. Parallel batches the primary and
-alternates once; Codex receives only the primary query.
+Send one short keyword `query` and, for Parallel, an optional natural-language
+`objective` (1–500 characters) explaining the evidence you need. Use up to three
+`alternate_queries` for distinct keyword variants, not to repeat the objective.
+For example:
+
+```json
+{
+  "objective": "Find the festival timetable and confirm which lantern workshops accept walk-ins.",
+  "query": "lantern festival workshop timetable",
+  "alternate_queries": ["lantern festival drop-in activities"],
+  "domains": ["museum.example"]
+}
+```
+
+The tool also accepts a `limit` of 1–10 (default 5), `exclude_domains`,
+`language`, `country`, and a `time_range` of `day`, `month`, or `year`. `country`
+is a case-insensitive ISO 3166-1 alpha-2 code such as `PL`, `GB`, or `US`. Output
+and cache identity use uppercase country codes; the objective also participates
+in cache identity. Invalid goals and unassigned country codes fail before
+network, admission, or search budget.
+
+Sequential providers receive the caller's operators unchanged and try the
+primary query first. Alternates run in order only until the chain finds a
+usable result; a transport failure, quota skip or block ends further attempts
+against that provider. Codex receives only the primary query, in one turn.
+Parallel batches keyword variants. `coverage.actualQueries` records the
+bounded query strings dispatched by the host, including Parallel's shaped
+keywords and not Codex's model-generated rewrites. A cache hit dispatched none.
+
+Results are normalized and deduplicated. Ranked providers (Parallel, Codex,
+Ollama, SearXNG) keep their ranking without a lexical veto: a quoted phrase missing
+from an excerpt does not disqualify a source. Keyword providers keep a
+protective relevance gate that matches the actual query variant, accepts
+`OR` alternatives, and rejects unrelated HTML results. Domain restrictions
+apply to every provider.
 
 ### Domain constraints (`site:`)
 
@@ -295,22 +333,29 @@ There is no structured domain filter on the transports in use: Parallel's
 API, whose connection-level MCP overrides are ignored for anonymous free-tier
 requests, so the `site:` query operator stays the mechanism everywhere. What
 each provider does with it is declared in its `filterSupport.domains` and
-reported per call in coverage `filterSupport.domains` (with the effective include
-list in `requestedFilters.domains`; excluded names stay out of the envelope so
-a blocked domain never leaks into result text):
+reported in `coverage.filterSupport.domains`. Coverage includes the requested
+include domains; `actualQueries` can include restrictions supplied in the
+original query. Excluded sites cannot appear as result URLs:
 
 | Provider | Domain behavior |
 | --- | --- |
-| `parallel` | Honours `site:` inside `search_queries` server-side (verified live); the natural-language objective additionally steers with `Prefer these domains: …`. `filterSupport.domains` is `operator`. |
+| `parallel` | Uses bare-domain `site:` terms in `search_queries` (verified live previously); site paths and excluded domains also inform the objective. `filterSupport.domains` is `operator`. |
 | `duckduckgo`, `startpage`, `local` | Receive the operator text verbatim; these keyword backends honour `site:` as documented query syntax. The `local` provider searches DuckDuckGo's HTML endpoint, so it inherits that engine's operator support. `filterSupport.domains` is `operator`. |
 | `codex` | The query text (including `site:`) is passed through verbatim, but the subscription search is model-mediated through the Codex app-server's unpublished server-side search tool, so server-side support is unverified: only the client-side domain filter can be relied on. `filterSupport.domains` is `unverified`. |
 | `searxng` | The operator text is forwarded verbatim, but the endpoint is operator-owned and `site:` support is a property of its configured upstream engines, not of this adapter. `filterSupport.domains` is `unverified`. |
 | `ollama` | Ollama's `web_search` API documents only a raw query string with no operator syntax, so support is unverified: the text is still sent, but only the client-side domain filter can be relied on. `filterSupport.domains` is `unverified`. |
 
-Regardless of provider, include/exclude domain filtering is always enforced
-client-side after retrieval, so an unhonoured operator degrades to a filtered
-result set rather than a wrong one. `site:example.com/path` forms match at the
-domain level only; path prefixes are not enforced.
+Every provider enforces include/exclude restrictions client-side after URL
+normalization. `domains` and positive `site:` on the primary query both
+restrict the host; a positive `site:` on an alternate can narrow it further.
+An `exclude_domains` entry or a standalone `-site:` overrides any inclusion.
+Exact host matches and subdomains count; a substring match does not.
+A `site:example.com/path` restriction matches the host only, not the path.
+`domains` and `exclude_domains` accept up to ten entries each, as bare domains
+or HTTP(S) URLs (using only the host). A malformed entry or inline `site:`
+restriction returns `invalid_domains` before any provider dispatch.
+`site:.gov` covers every host under that suffix, and `-(site:a.example OR
+site:b.example)` excludes both hosts.
 
 ### Country localization
 
@@ -326,10 +371,11 @@ Per-call support is explicit:
 | Provider | Country behavior |
 | --- | --- |
 | `parallel` | Adds the normalized country to the natural-language objective; `filterSupport.country` is `advisory`. |
+| `codex` | Passes the country as a preference for its one search turn; `filterSupport.country` is `advisory`. |
 | `duckduckgo` | Sends DuckDuckGo's documented `kl` region value; `wt-wt` is used when omitted. |
 | `local` | Sends the reviewed DuckDuckGo `l` region field. |
 | `keyless` | Can continue to country-capable DuckDuckGo; Startpage is skipped rather than queried without the requested filter. |
-| `searxng`, `ollama`, `codex`, `startpage` | This adapter has no reviewed per-call country transport, so it skips before dispatch/budget. A strict selection returns actionable `unsupported_country_filter`. |
+| `searxng`, `ollama`, `startpage` | This adapter has no reviewed per-call country transport, so it skips before dispatch/budget. A strict selection returns actionable `unsupported_country_filter`. |
 
 DuckDuckGo country support is bounded by its
 [documented region values](https://duckduckgo.com/duckduckgo-help-pages/settings/params):
@@ -372,10 +418,10 @@ rate limits, budgets, or other terminal failures, and next actions never
 repeat page prose or suggest bypasses, cooldown waits, or provider changes to
 evade access gates.
 
-Start research with one broad, high-yield query that covers the decision's main
-constraints. Treat snippets as leads and use `WebFetch` on the strongest
-returned URLs before searching again. Supply alternate queries only when a
-material evidence gap remains; do not split a topic into many narrow searches.
+Put the decision and evidence constraints in the objective; start with one
+concise keyword query. Treat snippets as leads and use `WebFetch` on the
+strongest returned URLs before searching again. Add alternate keyword queries
+only when they cover a material gap.
 
 `maxRequestsPerRun` is a hard integer limit from 1 through 20 on answered
 provider searches in one logical runtime run. It defaults to 4 and is shared by
@@ -402,10 +448,13 @@ providers; `requestsRemaining` may still be positive in that case.
 
 A provider that returns a rate limit is deferred for the rest of that run.
 An ordered chain advances immediately to the next eligible provider; single names stay
-strict. The result reports `retryAfterMs` when known, an absolute `retryAt`, the
-provider disposition, and whether another search attempt in the run can help.
-Do not sleep, retry, or delegate to wait out a cooldown. Fetch URLs already
-returned, or answer from available evidence and state the limitation.
+strict. `coverage.providerAttempts` distinguishes a deferred or failed provider from
+one that answered without usable results. Retry timing is attached to the
+provider that was deferred when known. If one provider answered and none
+returned usable results, the headline is `no_results`, even if another provider
+was blocked. Coverage can suggest `refine_query` when an answering provider
+and budget remain; it never tells you to wait out a cooldown. Fetch existing
+URLs or state the limitation when you cannot proceed.
 
 ### ChatGPT-subscription Codex search
 
@@ -433,20 +482,20 @@ snapshot for at most 60 seconds. It preserves a 10% allowance reserve: if either
 reported Codex window is at least 90% used, it skips the turn until quota is
 available. Missing, invalid, or stale/unrefreshable quota also skips Codex.
 This uses subscription allowance, not unlimited free search. No automatic credit
-purchase or account rotation is involved. Language and time-range preferences
-are sent separately from the unchanged query; they are advisory for Codex.
+purchase or account rotation is involved. Language, country, and time range
+are sent as advisory preferences alongside the unchanged query. Codex may
+reformulate internally; mono-agent accepts a well-formed structured response
+from that one search and still enforces the requested domains client-side.
 SearXNG supports both filters, DuckDuckGo receives its date parameter and a
 language hint, and Startpage receives an advisory date parameter. These HTML
 endpoints do not guarantee freshness.
 `outcome.filterSupport` reports these limitations; verify dates in fetched sources.
 
-An empty result set is a successful answer (`No results.`) **only when the
-backend that produced it was actually working**. A tool error means every
-eligible backend failed or policy blocked every request; the result keeps that
-distinction so the model does not waste another reasoning round repeating the
-same call. Because `No results.` is a claim about the web rather than about the
-infrastructure, every way a backend can be blocked while still answering `200`
-is classified as an error instead — see the two sections below.
+An empty `no_results` response means at least one provider answered, not that
+no relevant page exists on the web. It distinguishes a genuinely empty answer,
+results discarded by host restrictions, and a keyword provider with no relevant
+match. All-provider failures, exhausted budgets, and unsafe coordination are
+reported separately, including when a backend's access gate returns HTTP 200.
 
 ### SearXNG engine health
 
@@ -498,7 +547,7 @@ agent and subagent under the same OS user:
 | --- | --- | --- |
 | SearXNG endpoint | 1 | 2 seconds |
 | Ollama origin | 1 | 2 seconds |
-| Parallel MCP (search and fetch) | 1 | 2 seconds |
+| Parallel MCP (search and fetch) | 2 | 2 seconds |
 | Other registered provider kinds | 1 | 2 seconds |
 | DuckDuckGo / Startpage, separately | 1 each | 3 seconds |
 | Codex subscription | 1 | serialized |
@@ -540,8 +589,12 @@ mono-agent web-control reset --json
 ```
 
 The permanent, empty `.mutation-gate.sqlite` file in the same directory
-serializes stale-lock recovery between processes. A busy or unsafe gate fails
-closed as `coordination_unavailable`.
+serializes stale-lock recovery between processes. Admission can wait through
+brief contention for up to six seconds, bounded by the request deadline and
+cancellation. Persistent contention or unsafe state still fails closed, never
+bypassing coordination. Parallel allows two in-flight requests per host bucket,
+keeps two seconds between starts, and admits only one recovery probe after a
+cooldown. This overlaps slow requests without increasing the sustained start rate.
 
 Status reports only operational metadata. Reset clears validated state only when
 there are no active requests. It does not repair unsafe permissions or corrupt
@@ -783,10 +836,10 @@ external probes without changing structural validation.
 
 ## Security and observability
 
-Search snippets, the actual search query, and fetched pages are always labelled
-untrusted through `untrusted_fields`. WebSearch output includes bounded
-backend/query/provenance coverage so fallback behavior is inspectable, while
-sanitized failures expose only a backend and stable category. Fetch failures
+Search results and fetched pages are labelled untrusted through
+`untrusted_fields`. WebSearch coverage includes only bounded, host-dispatched
+query text, not model-generated rewrites or provider snippets. Sanitized
+attempt metadata identifies the backend, its disposition, and a stable category. Fetch failures
 carry a stable code and a `blocked` (`network_denied`, `access_challenge`,
 `authentication_required`, rate limits including local `http_429`, exhausted
 search budget, unavailable
@@ -812,10 +865,11 @@ Providers are source-level modules, not dynamically loaded config plugins:
 
 1. Add one module under
    `packages/turn/src/tools/web/search-providers/` implementing
-   the JSDoc `SearchProvider` contract in `registry.js`.
-2. Register it once in that registry. Declare its `name`, `configure`,
+   the `SearchProvider` type in `contract.ts`.
+2. Register it once in `registry.ts`. Declare its `name`, `configure`,
    `eligibility`/requirements, `admission` kind/key/process policy,
-   `networkTargets`, `filterSupport`, `batchesQueries`, and `search` function.
+   `networkTargets`, `filterSupport`, `relevance` (`ranked` or `lexical`),
+   `batchesQueries`, and `search` function.
    Optional `primaryOnly` and `chainDeadlineMs` cover restricted providers.
 3. Add its name/config validation, config-view/reference, docs, and tests.
    Do not add branches to the search chain body. Unknown coordination kinds
@@ -823,7 +877,8 @@ Providers are source-level modules, not dynamically loaded config plugins:
 
 The chain owns admission, deferrals, refund settlement, local relevance/domain
 gates, reciprocal-rank fusion, and bounded untrusted output. An adapter claims
-its request immediately before dispatch using `web-search-state.js`; failed
+its request before dispatch using `web-search-state.js` and reports the
+host-sent query through `recordQueries`; failed
 answers are refunded, while dispatches remain counted. Every actual network
 destination must be sandbox-gated. Never put queries, targets, credentials, or
 response bodies into timing/coordination metadata. The registry tests demonstrate

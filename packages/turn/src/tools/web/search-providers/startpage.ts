@@ -1,8 +1,9 @@
 // @ts-check
+import type { SearchProvider } from "./contract.js";
 import { parseHTML } from "linkedom";
 import { keylessHtmlSearch, canonicalizeSearchUrl, collapseWhitespace } from "./shared.js";
-export const startpageProvider = {
-  name: "startpage", batchesQueries: false,
+export const startpageProvider: SearchProvider = {
+  name: "startpage", relevance: "lexical", batchesQueries: false,
   filterSupport: { language: "advisory", timeRange: "advisory", country: "unsupported", domains: "operator" },
   configure: () => ({ value: {} }), eligibility: () => true,
   admission: () => ({ kind: "startpage", key: "startpage", processPolicy: "keyless" }),
@@ -18,6 +19,7 @@ function searchStartpage(query: any, options: any): Promise<{ ok: boolean; backe
   const withDate = { day: "d", month: "m", year: "y" }[options.timeRange as "day" | "month" | "year"];
   if (withDate) body.set("with_date", withDate);
   return keylessHtmlSearch({
+    query,
     backend: "startpage",
     label: "Startpage",
     url: "https://www.startpage.com/sp/search",

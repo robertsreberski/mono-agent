@@ -1,9 +1,10 @@
 // @ts-check
+import type { SearchProvider } from "./contract.js";
 import { parseHTML } from "linkedom";
 import { keylessHtmlSearch, canonicalizeSearchUrl, collapseWhitespace } from "./shared.js";
 import { duckDuckGoRegion, unsupportedCountryFilter } from "../web-search-country.js";
-export const duckduckgoProvider: { name: string; batchesQueries: boolean; filterSupport: { language: string; timeRange: string; country: string; domains: string }; configure: () => { value: {} }; eligibility: () => boolean; admission: () => { kind: string; key: string; processPolicy: string }; networkTargets: () => string[]; preflight: (options: any) => { code: string; message: string; retryable: boolean; preflightSkipped: boolean } | null; search: typeof searchDuckDuckGo } = {
-  name: "duckduckgo", batchesQueries: false,
+export const duckduckgoProvider: SearchProvider = {
+  name: "duckduckgo", relevance: "lexical", batchesQueries: false,
   filterSupport: { language: "advisory", timeRange: "provider", country: "provider", domains: "operator" },
   configure: () => ({ value: {} }), eligibility: () => true,
   admission: () => ({ kind: "duckduckgo", key: "duckduckgo", processPolicy: "keyless" }),
@@ -21,6 +22,7 @@ function searchDuckDuckGo(query: any, options: any): Promise<{ ok: boolean; back
   const date = { day: "d", month: "m", year: "y" }[options.timeRange as "day" | "month" | "year"];
   if (date) url.searchParams.set("df", date);
   return keylessHtmlSearch({
+    query,
     backend: "duckduckgo",
     label: "DuckDuckGo",
     url: url.href,

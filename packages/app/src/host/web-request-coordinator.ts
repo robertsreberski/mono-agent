@@ -19,15 +19,21 @@ type Bucket = { nextAt: number; cooldownUntil: number; strikes: number; failures
 type State = { schema: "mono-agent.web-control.v1"; buckets: Record<string, Bucket>; quota?: { checkedAt: number; value: unknown } };
 const MAX_STATE_BYTES = 256 * 1024;
 const MAX_BUCKETS = 512;
-/** Same bounded wait for the lock and for its mutation gate; both end in `coordination_unavailable`. */
+/** Administrative reads/reset and each SQLite busy wait stay short. */
 const LOCK_WAIT_MS = 2000;
+/** Admission/settlement may ride out brief contention without opening an uncoordinated path. */
+const REQUEST_LOCK_WAIT_MS = 6000;
 /** Permanent cross-process gate beside the lock; never removed by reset. */
 export const WEB_CONTROL_MUTATION_GATE = ".mutation-gate.sqlite";
-const defaults: Readonly<Record<string, readonly [number, number]>> = { searxng: [1, 2000], ollama: [1, 2000], duckduckgo: [1, 3000], startpage: [1, 3000], codex: [1, 0], fetch: [2, 500] } as const;
+// Parallel gets one overlapping request, not a higher sustained send rate.
+// Keep the inherited 2 s spacing and one half-open probe after a cooldown.
+const defaults: Readonly<Record<string, readonly [number, number]>> = { parallel: [2, 2000], searxng: [1, 2000], ollama: [1, 2000], duckduckgo: [1, 3000], startpage: [1, 3000], codex: [1, 0], fetch: [2, 500] } as const;
 
 function webControlDirectory(): string { return join(homedir(), ".mono-agent", "web-control"); }
 
 type LockOptions = Parameters<typeof acquireOwnerPrivateLock>[0];
+type AdmissionDeadline = Pick<Parameters<Coordinator["acquire"]>[0], "deadlineMs" | "signal">;
+type LockWait = { maxMs: number; admission?: AdmissionDeadline };
 
 /**
  * The exact web-control lock protocol. Directory creation through owner
@@ -76,13 +82,32 @@ export function createHostWebRequestCoordinator(options: {
       || (process.getuid && stat.uid !== process.getuid())) throw unavailable();
   }
 
-  async function unsafeTransaction<T>(change: (state: State) => Promise<T> | T): Promise<T> {
+  function assertAdmissionActive(request: AdmissionDeadline): void {
+    request.signal?.throwIfAborted();
+    if (now() >= request.deadlineMs) throw Object.assign(new Error("Web request deadline exceeded."), { code: "deadline_exceeded" });
+  }
+
+  async function unsafeTransaction<T>(change: (state: State) => Promise<T> | T, wait: LockWait): Promise<T> {
+    const { admission, maxMs } = wait;
     await prepare();
-    // A gate still busy at the end of the wait, or an unsafe gate, surfaces as the
-    // same fail-closed `coordination_unavailable` as a lock that stays held.
-    const lock = await acquireOwnerPrivateLock(webControlLockOptions(directory, options.lockSeams));
-    if (!lock) throw unavailable();
+    if (admission) assertAdmissionActive(admission);
+    // The lock primitive retries only a held lock or busy gate. Invalid owners,
+    // files or gates never become retryable and still fail closed.
+    const lock = await acquireOwnerPrivateLock({
+      ...webControlLockOptions(directory, options.lockSeams),
+      waitTimeoutMs: admission ? Math.max(1, Math.min(maxMs, admission.deadlineMs - now())) : maxMs,
+      ...(admission ? {
+        beforeIteration: () => assertAdmissionActive(admission),
+        sleep: (ms) => delay(ms, undefined, { signal: admission.signal }),
+        onGateBusy: () => { assertAdmissionActive(admission); return unavailable(); },
+      } : {}),
+    });
+    if (!lock) {
+      if (admission) assertAdmissionActive(admission);
+      throw unavailable();
+    }
     try {
+      if (admission) assertAdmissionActive(admission);
       const snapshot = await readVerifiedFile(statePath, {
         validate: (s) => {
           if (!s.isFile() || s.nlink !== 1n || (s.mode & 0o077n) !== 0n || s.size > BigInt(MAX_STATE_BYTES)
@@ -112,12 +137,14 @@ export function createHostWebRequestCoordinator(options: {
     }
   }
 
-  async function transaction<T>(change: (state: State) => Promise<T> | T): Promise<T> {
-    try { return await unsafeTransaction(change); }
+  async function transaction<T>(change: (state: State) => Promise<T> | T, wait: LockWait = { maxMs: LOCK_WAIT_MS }): Promise<T> {
+    try { return await unsafeTransaction(change, wait); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (["rate_limited", "deadline_exceeded", "coordination_unavailable", "ABORT_ERR"].includes(code ?? "")
         || (error as Error).name === "AbortError"
+        // A caller may abort with any reason; that is not a broken coordinator.
+        || (wait.admission?.signal?.aborted && error === wait.admission.signal.reason)
         || (error as Error).message === "Cannot reset web control while requests are active.") throw error;
       throw unavailable();
     }
@@ -155,10 +182,10 @@ export function createHostWebRequestCoordinator(options: {
       capture.catch(() => { if (incarnation === capture) incarnation = undefined; });
       const owner = await capture;
       while (true) {
-        request.signal?.throwIfAborted();
-        if (now() >= request.deadlineMs) throw Object.assign(new Error("Web request deadline exceeded."), { code: "deadline_exceeded" });
+        assertAdmissionActive(request);
         const admitted = await transaction(async (state) => {
           await prune(state);
+          assertAdmissionActive(request);
           let bucket = state.buckets[key];
           if (!bucket) {
             if (Object.keys(state.buckets).length >= MAX_BUCKETS) throw unavailable();
@@ -170,18 +197,17 @@ export function createHostWebRequestCoordinator(options: {
           // One half-open probe, even for normally concurrent fetches.
           const capacity = bucket.strikes > 0 || bucket.failures >= 2 ? 1 : max;
           if (bucket.leases.length >= capacity || bucket.nextAt > now()) return undefined;
-          request.signal?.throwIfAborted();
           const id = randomUUID();
           bucket.leases.push({ id, pid: process.pid, ...owner, expiresAt: request.deadlineMs + 5000 });
           bucket.nextAt = now() + spacing * (options.spacingScale ?? 1);
           return id;
-        });
+        }, { maxMs: REQUEST_LOCK_WAIT_MS, admission: request });
         if (!admitted) {
           await delay(Math.min(100, Math.max(1, request.deadlineMs - now())), undefined, { signal: request.signal });
           continue;
         }
         let completed = false;
-        return {
+        const permit: Awaited<ReturnType<Coordinator["acquire"]>> = {
           waitMs: now() - started,
           async complete(outcome) {
             if (completed) return;
@@ -206,11 +232,20 @@ export function createHostWebRequestCoordinator(options: {
               } else if (outcome.status === "ok" && bucket.cooldownUntil <= now()) {
                 bucket.strikes = 0; bucket.failures = 0;
               }
-            });
+            }, { maxMs: REQUEST_LOCK_WAIT_MS });
             completed = true;
             return cooldown;
           },
         };
+        try { assertAdmissionActive(request); }
+        catch (error) {
+          // Settle without the caller's signal. If the state is now unsafe,
+          // no permit escapes and lease expiry is the recovery backstop;
+          // the settlement failure must not mask cancellation or timeout.
+          await permit.complete({ status: "cancelled" }).catch(() => undefined);
+          throw error;
+        }
+        return permit;
       }
     },
     async inspect() {

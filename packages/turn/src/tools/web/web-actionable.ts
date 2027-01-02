@@ -1,4 +1,5 @@
 // @ts-check
+import { normalizeSearchDomains, normalizeSearchObjective } from "./web-search-query.js";
 import { normalizeSearchCountry } from "./web-search-country.js";
 
 /**
@@ -162,11 +163,14 @@ export function parseActionableEnvelope(text: unknown): any | null {
  * is not a search envelope (legacy or corrupt entries fall back to a miss).
  */
 
-export function refreshCachedSearchEnvelope(text: unknown, budget: { requestsUsed?: number; requestsThisCall?: number; requestsRemaining?: number; maxRequestsPerRun?: number; dispatchesUsed?: number; maxDispatches?: number; dispatchesRemaining?: number; retryInRun?: boolean }, requestedQuery: unknown): string | null {
+export function refreshCachedSearchEnvelope(text: unknown, budget: { requestsUsed?: number; requestsThisCall?: number; requestsRemaining?: number; maxRequestsPerRun?: number; dispatchesUsed?: number; maxDispatches?: number; dispatchesRemaining?: number; retryInRun?: boolean }): string | null {
   const parsed = parseActionableEnvelope(text);
   if (!parsed || parsed.tool !== "WebSearch" || !parsed.coverage || typeof parsed.coverage !== "object") return null;
-  const query = typeof requestedQuery === "string" ? requestedQuery.replace(/\s+/gu, " ").trim().slice(0, 500) : "";
   const requestsRemaining = budget.requestsRemaining ?? parsed.coverage.requestsRemaining;
+  const dispatchesRemaining = budget.dispatchesRemaining ?? parsed.coverage.dispatchesRemaining;
+  const retryInRun = parsed.coverage.backend === "local" && parsed.coverage.searchStopped === true ? false
+    : typeof requestsRemaining === "number" ? requestsRemaining > 0 && (dispatchesRemaining === undefined || dispatchesRemaining > 0)
+      : parsed.coverage.retryInRun;
   parsed.coverage = {
     ...parsed.coverage,
     requestsUsed: budget.requestsUsed ?? parsed.coverage.requestsUsed,
@@ -176,10 +180,13 @@ export function refreshCachedSearchEnvelope(text: unknown, budget: { requestsUse
     ...(budget.dispatchesUsed === undefined ? {} : { dispatchesUsed: budget.dispatchesUsed }),
     ...(budget.maxDispatches === undefined ? {} : { maxDispatches: budget.maxDispatches }),
     ...(budget.dispatchesRemaining === undefined ? {} : { dispatchesRemaining: budget.dispatchesRemaining }),
-    retryInRun: parsed.coverage.searchStopped === true ? false : typeof requestsRemaining === "number" ? requestsRemaining > 0 : parsed.coverage.retryInRun,
+    retryInRun,
+    ...(parsed.code === "no_results" ? { nextAction: retryInRun ? "refine_query" : "use_available_evidence" } : {}),
     cacheHit: true,
     attemptedBackends: [],
-    actualQueries: query ? [query] : [],
+    actualQueries: [],
+    actualQueriesTruncated: undefined,
+    queryRewritten: undefined,
     providerAttempts: [],
     failureSummary: [],
     providerFailureCount: 0,
@@ -305,9 +312,12 @@ function validWebFetchArgs(args: any) {
 
 function validWebSearchArgs(args: any) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
-  const { query, limit, alternate_queries, domains, exclude_domains, language, country, time_range } = args;
+  const { query, objective, limit, alternate_queries, domains, exclude_domains, language, country, time_range } = args;
   if (typeof query !== "string" || !query.trim() || query.trim().length > 500) return null;
   const valid: Record<string, any> = { query: query.trim() };
+  const normalizedObjective = normalizeSearchObjective(objective);
+  if (normalizedObjective === null) return null;
+  if (normalizedObjective !== undefined) valid.objective = normalizedObjective;
   if (limit !== undefined) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10) return null;
     valid.limit = limit;
@@ -320,8 +330,9 @@ function validWebSearchArgs(args: any) {
   for (const key of ["domains", "exclude_domains"]) {
     const values = key === "domains" ? domains : exclude_domains;
     if (values !== undefined) {
-      if (!Array.isArray(values) || values.length > 10 || values.some((entry: any) => typeof entry !== "string")) return null;
-      valid[key] = values;
+      const normalized = normalizeSearchDomains(values);
+      if (!normalized) return null;
+      valid[key] = normalized;
     }
   }
   if (language !== undefined) {
